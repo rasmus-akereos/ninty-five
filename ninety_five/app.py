@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import fixtures, implied, import_odds, scheduler, service, sharp_odds, stats, track, tuning, uefa, us_sports, validate
+from . import fixtures, implied, import_odds, scheduler, service, sharp_odds, stats, tips, track, tuning, uefa, us_sports, validate
 from .model import COMBO_SEP, DixonColes, combo_probability, markets, overlap
 from .history import HistoryStore
 from .store import BetStore, DuplicateBet
@@ -176,6 +176,9 @@ def import_page_odds(req: ImportIn) -> dict:
         import_odds.keep_page(req.text, req.title)
     except OSError as exc:  # keeping the page is a convenience, never a failure
         log.warning("could not keep imported page: %s", exc)
+    coupon = tips.parse_page(req.text, req.title)
+    if coupon:  # a Tips coupon: the Tips tab
+        return {"home": None, "away": None, "odds": {}, "match_key": None, "us": None, "tips": coupon}
     us = import_odds.parse_us_page(req.text, req.title)
     if us["sport"]:  # NFL / NBA / college football: a game on the US tab
         game, odds = import_odds.find_us_game(us, history.us_games(us["sport"], pd.Timestamp.now(tz="UTC")))
@@ -186,6 +189,46 @@ def import_page_odds(req: ImportIn) -> dict:
     if parsed["home"] and parsed["away"]:
         match = import_odds.find_match(parsed["home"], parsed["away"], history.board(days=30))
     return {**parsed, "match_key": match["key"] if match else None, "us": None}
+
+
+class TipsMatch(BaseModel):
+    home: str = ""
+    away: str = ""
+    league: str | None = None
+    odds: list[float] | None = None
+    crowd: list[float] | None = None
+    trend: list[float] | None = None
+    p: list[float] | None = None
+    p_source: str | None = None
+
+
+class TipsAnalyseIn(BaseModel):
+    matches: list[TipsMatch] = Field(max_length=30)
+    payout: float = Field(0.5, gt=0, le=1)
+    stake: float = Field(5, gt=0)
+    pool: float | None = Field(None, ge=0)
+    budget: float | None = Field(None, ge=0, le=100_000)
+    mine: list[str] | None = None
+
+
+@app.post("/api/tips/analyse")
+def tips_analyse(req: TipsAnalyseIn) -> dict:
+    """A Tips coupon's signs judged against the other tippers (tips.py)."""
+    return tips.analyse([m.model_dump() for m in req.matches], {"payout": req.payout, "stake": req.stake, "pool": req.pool},
+                        mine=req.mine, budget=req.budget)
+
+
+class TipsPinnacleIn(BaseModel):
+    matches: list[TipsMatch] = Field(max_length=30)
+    fetch: bool = False
+
+
+@app.post("/api/tips/pinnacle")
+def tips_pinnacle(req: TipsPinnacleIn) -> dict:
+    """Pinnacle's fair probabilities for a coupon: stored prices for free; with
+    fetch, the leagues still missing (1 credit each)."""
+    r = tips.pinnacle(history, [m.model_dump() for m in req.matches], fetch=req.fetch)
+    return {**r, "credits": _credits()}
 
 
 @app.get("/api/track-record")

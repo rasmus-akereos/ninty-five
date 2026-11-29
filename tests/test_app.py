@@ -520,3 +520,36 @@ def test_import_of_an_nfl_page_finds_the_game_on_the_us_tab(client):
 
 def test_college_football_is_a_us_sport(client):
     assert client.get("/api/us/games", params={"sport": "NCAAF"}).status_code == 200
+
+
+# ----------------------------------------------------------------- Tips
+from tests.test_tips import PLAIN as TIPS_PAGE, TITLE as TIPS_TITLE, M as TIPS_M  # noqa: E402
+
+
+def test_import_of_a_tips_coupon(client):
+    r = client.post("/api/import-odds", json={"text": TIPS_PAGE, "title": TIPS_TITLE}).json()
+    assert r["tips"]["game"] == "Tips 5" and len(r["tips"]["matches"]) == 5
+    assert r["us"] is None and r["match_key"] is None
+
+
+def test_tips_analyse(client):
+    body = {"matches": TIPS_M, "payout": 0.5, "stake": 5, "pool": 7500, "budget": 20, "mine": ["1", "2", "12", "X2", "2"]}
+    r = client.post("/api/tips/analyse", json=body).json()
+    assert r["mine"]["rows"] == 4 and r["suggestion"]["cost"] <= 20 and r["rows_sold"] == 3000
+    assert len(r["matches"][0]["ratio"]) == 3
+
+
+def test_tips_pinnacle_uses_stored_board_prices_for_free(client, monkeypatch):
+    row = {**_row(), "home": "Leeds", "away": "Hull"}
+    monkeypatch.setattr(service, "build_board", lambda days: ([row], []))
+    client.post("/api/fixtures/refresh")
+    app_mod.history.save_sharp("fd:1", "2026-11-29T08:00:00+00:00",
+                               {"1": {"odds": 2.0, "book": "pinnacle"}, "X": {"odds": 3.6, "book": "pinnacle"},
+                                "2": {"odds": 4.0, "book": "pinnacle"}})
+    matches = [{"home": "Leeds United", "away": "Hull City", "odds": [2.1, 3.4, 3.6], "crowd": [50, 25, 25], "league": "Championship"},
+               {"home": "Hull City", "away": "Leeds United", "odds": [3.6, 3.4, 2.1], "crowd": [25, 25, 50], "league": "Championship"}]
+    r = client.post("/api/tips/pinnacle", json={"matches": matches, "fetch": False}).json()
+    p, q = r["matches"][0]["p"], r["matches"][1]["p"]
+    assert p[0] > p[2] and abs(sum(p) - 1) < 1e-9 and r["matches"][0]["p_source"].startswith("Pinnacle")
+    assert q == pytest.approx(p[::-1])  # teams the other way round: 1 and 2 swap
+    assert r["cost"] == 0  # nothing left to fetch

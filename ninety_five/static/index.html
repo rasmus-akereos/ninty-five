@@ -105,7 +105,30 @@ tr.rec.caution td { background: color-mix(in srgb, var(--bad) 14%, transparent);
 .kpi span { color: var(--muted); font-size: 12px; }
 
 /* statistics */
-body[data-tab="stats"] .chips-bar, body[data-tab="us"] .chips-bar { display: none; }
+body[data-tab="stats"] .chips-bar, body[data-tab="us"] .chips-bar, body[data-tab="tips"] .chips-bar { display: none; }
+/* Tips */
+.tipsbar { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; align-items: end; margin: 4px 0 10px; }
+.tipsbar label { font-size: 12px; color: var(--muted); display: block; }
+.tipsbtns { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.tipsbtns button { width: auto; }
+table.tips td { vertical-align: top; white-space: normal; }
+table.tips td input, table.tips .pick { display: block; }
+table.tips td.tm { min-width: 150px; }
+table.tips td.tm .small { margin: 4px 4px 0 0; display: inline-block; width: auto; }
+table.tips td.tm input { margin-bottom: 4px; }
+table.tips td.ts { min-width: 92px; }
+table.tips td.ts input { margin-top: 4px; padding: 4px 6px; }
+table.tips .pick { width: 100%; font-weight: 700; padding: 6px 0; cursor: pointer; background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; }
+table.tips .pick.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+table.tips .tinfo { font-size: 12px; color: var(--muted); margin-top: 4px; white-space: nowrap; }
+table.tips .tinfo b.up { color: var(--good); } table.tips .tinfo b.down { color: var(--bad); }
+.tipsres { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); margin-top: 12px; }
+.tipscard { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; }
+.tipscard h3 { margin: 0 0 6px; font-size: 14px; }
+.tipscard .cp { font: 600 15px ui-monospace, Menlo, Consolas, monospace; letter-spacing: .5px; margin-bottom: 6px; }
+.tipscard dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 0; font-size: 13px; }
+.tipscard dt { color: var(--muted); }
+.tipscard dd { margin: 0; }
 .usbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 10px; }
 .usgame { border: 1px solid var(--line, #8883); border-radius: 10px; margin: 8px 0; overflow: hidden; }
 .usgame > .ushead { display: flex; gap: 10px; align-items: baseline; padding: 10px 12px; cursor: pointer; flex-wrap: wrap; }
@@ -237,6 +260,7 @@ a.bookmarklet { display: inline-block; padding: 3px 12px; border-radius: 999px; 
       <button class="tab" role="tab" data-tab="matches">Matches</button>
       <button class="tab" role="tab" data-tab="bets">Bet log <span class="n" id="bets-count"></span></button>
       <button class="tab" role="tab" data-tab="us">US sports</button>
+      <button class="tab" role="tab" data-tab="tips">Tips</button>
       <button class="tab" role="tab" data-tab="stats">Statistics</button>
     </nav>
     <button class="icon-btn primary" id="loadboard" title="Fetch the latest fixtures and results"><span class="spin" aria-hidden="true">↻</span> <span class="label">Refresh</span></button>
@@ -295,6 +319,26 @@ a.bookmarklet { display: inline-block; padding: 3px 12px; border-radius: 999px; 
     <div class="usbar"><button class="small" id="us-fetch">Get Pinnacle prices</button><span class="muted" id="us-info"></span></div>
     <div id="us-msg"></div>
     <div id="us-games"></div>
+  </section>
+  </div>
+
+  <div id="tab-tips" class="tabpane" hidden>
+  <section>
+    <div class="board-head"><h2>Tips</h2><span class="muted" id="tips-title">Pool coupons: you play against the other tippers.</span></div>
+    <div class="tipsbar">
+      <div><label for="tips-pool">Pool for all right (kr)</label><input id="tips-pool" inputmode="decimal" autocomplete="off"></div>
+      <div><label for="tips-payout">Payout share (%)</label><input id="tips-payout" inputmode="decimal" autocomplete="off" value="50"></div>
+      <div><label for="tips-stake">Stake per row (kr)</label><input id="tips-stake" inputmode="decimal" autocomplete="off" value="5"></div>
+      <div><label for="tips-budget">Budget for a suggestion (kr)</label><input id="tips-budget" inputmode="decimal" autocomplete="off" value="20"></div>
+    </div>
+    <div class="tipsbtns">
+      <button class="small" id="tips-pin">Get Pinnacle prices</button>
+      <button class="small" id="tips-add">Add match</button>
+      <button class="small" id="tips-clear">Clear coupon</button>
+    </div>
+    <div id="tips-msg"></div>
+    <div id="tips-matches"></div>
+    <div id="tips-result"></div>
   </section>
   </div>
 
@@ -873,6 +917,7 @@ async function handleImport() {
   let r;
   try { r = await api("/api/import-odds", { method: "POST", body: JSON.stringify({ text: d.x || "", title: d.t || "" }) }); }
   catch (e) { showImportNote(`Couldn't read the Danske Spil page: ${e.message}`); return; }
+  if (r.tips) { tipsImport(r.tips); return; }
   if (r.us) { usImport(r); return; }
   await boardReady;
   showTab("matches");
@@ -1460,15 +1505,226 @@ document.querySelectorAll("[data-us]").forEach(c => c.onclick = () => {
 });
 $("us-fetch").onclick = () => loadUs(true);
 
+// ------------------------------------------------------------------ Tips
+// Danske Spil's pool coupons (tips.py). A sign is worth playing when the
+// other tippers underrate it: p / q above 1, where p is the chance (Pinnacle,
+// or Danske Spil's odds without their margin) and q is "Andre tippere %".
+// The coupon lives in this browser (localStorage); nothing is stored server side.
+let tips = (() => { try { return JSON.parse(store.get("tips") || "null"); } catch { return null; } })()
+  || { name: null, game: null, matches: [], mine: [] };
+let tipsRes = null, tipsSeq = 0, tipsTimer = null, tipsCost = 0;
+const tipsSave = () => store.set("tips", JSON.stringify(tips));
+// "7.500" is seven thousand five hundred, "1,36" and "1.36" are odds.
+const tipsNum = s => {
+  let t = String(s ?? "").trim().replace(/\s|kr\.?|%/gi, "");
+  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(t)) t = t.replace(/\./g, "");
+  const v = parseFloat(t.replace(",", "."));
+  return isFinite(v) ? v : null;
+};
+const tipsK = m => (m.odds && m.odds.length) || (m.crowd && m.crowd.length) || 3;
+const TIPS_SIGNS = { 3: "1X2", 2: "12" };
+const oneIn = c => c > 0 ? `1 in ${Math.round(1 / c).toLocaleString("da-DK")}` : "–";
+const tipsKr = x => `${Number(x).toLocaleString("da-DK", { maximumFractionDigits: 2, minimumFractionDigits: 2 })} kr`;
+
+function tipsImport(c) {
+  tips = { name: c.name, game: c.game, matches: c.matches.map(m => ({ ...m, p: null, p_source: null })),
+           mine: c.matches.map(() => "") };
+  if (c.pool) $("tips-pool").value = c.pool;
+  if (c.stake) $("tips-stake").value = c.stake;
+  tipsSaveSettings();
+  tipsSave();
+  showTab("tips");
+  const noCrowd = c.matches.filter(m => !m.crowd).length;
+  $("tips-msg").innerHTML = `<div class="note">${esc(`Imported ${c.matches.length} matches from ${[c.game, c.name].filter(Boolean).join(" · ") || "the coupon"}.`)}` +
+    (noCrowd ? ` ${noCrowd} without 'Andre tippere %': switch it on under Kuponindstillinger and click the bookmark again, or type the numbers in.` : "") + `</div>`;
+  tipsPinnacle(false);
+}
+
+function tipsSettings() {
+  return { pool: tipsNum($("tips-pool").value), payout: (tipsNum($("tips-payout").value) || 50) / 100,
+           stake: tipsNum($("tips-stake").value) || 5, budget: tipsNum($("tips-budget").value) };
+}
+function tipsSaveSettings() {
+  store.set("tips-settings", JSON.stringify({ pool: $("tips-pool").value, payout: $("tips-payout").value,
+                                               stake: $("tips-stake").value, budget: $("tips-budget").value }));
+}
+(() => {
+  try {
+    const s = JSON.parse(store.get("tips-settings") || "null");
+    if (s) for (const k of ["pool", "payout", "stake", "budget"]) if (s[k] != null) $(`tips-${k}`).value = s[k];
+  } catch {}
+})();
+
+function renderTips() {
+  $("tips-title").textContent = tips.matches.length ? [tips.game, tips.name].filter(Boolean).join(" · ")
+    : "Pool coupons: you play against the other tippers.";
+  $("tips-pin").textContent = tipsCost ? `Get Pinnacle prices (${tipsCost} credit${tipsCost > 1 ? "s" : ""})` : "Get Pinnacle prices";
+  if (!tips.matches.length) {
+    $("tips-matches").innerHTML = `<p class="muted">No coupon yet. On a Danske Spil Tips coupon, switch on “Andre tippere %” under Kuponindstillinger and click the → ninety-five bookmark. Or press “Add match” and type the coupon in.</p>`;
+    $("tips-result").innerHTML = "";
+    return;
+  }
+  const head = `<tr><th>#</th><th>Match</th>${["1", "X", "2"].map(s => `<th>${s}</th>`).join("")}</tr>`;
+  const rows = tips.matches.map((m, i) => {
+    const k = tipsK(m), signs = TIPS_SIGNS[k] || "1X2";
+    const cells = [...signs].map((sg, j) => {
+      const on = (tips.mine[i] || "").includes(sg);
+      return `<td class="ts"><button class="pick${on ? " on" : ""}" data-pick="${i}" data-sign="${sg}" title="Add ${sg} to your coupon">${sg}</button>
+        <input data-tf="odds" data-i="${i}" data-j="${j}" inputmode="decimal" autocomplete="off" placeholder="odds" value="${m.odds && m.odds[j] != null ? String(m.odds[j]).replace(".", ",") : ""}" aria-label="Danske Spil odds ${sg}">
+        <input data-tf="crowd" data-i="${i}" data-j="${j}" inputmode="decimal" autocomplete="off" placeholder="others %" value="${m.crowd && m.crowd[j] != null ? m.crowd[j] : ""}" aria-label="Andre tippere % ${sg}">
+        <div class="tinfo" data-info="${i}-${j}"></div></td>`;
+    }).join("") + (k === 2 ? "<td></td>" : "");
+    return `<tr><td>${i + 1}</td><td class="tm">
+        <input data-tf="home" data-i="${i}" value="${esc(m.home || "")}" placeholder="Home" aria-label="Home team">
+        <input data-tf="away" data-i="${i}" value="${esc(m.away || "")}" placeholder="Away" aria-label="Away team">
+        <div class="tinfo">${esc(m.league || "")}</div><div class="tinfo" data-src="${i}"></div>
+        <button class="small" data-two="${i}" title="Switch between 1X2 and 1-2 (no draw)">${k === 2 ? "Use 1X2" : "No draw"}</button>
+        <button class="small" data-del="${i}" title="Remove this match">Remove</button></td>${cells}</tr>`;
+  }).join("");
+  $("tips-matches").innerHTML = `<div class="scroll"><table class="tips">${head}${rows}</table></div>
+    <p class="muted" style="font-size:12px">Under each sign: your pick, Danske Spil's odds, the other tippers' share, then the chance and <b>p/q</b>, the chance divided by the other tippers' share. Above 1 the crowd underrates the sign.</p>`;
+  document.querySelectorAll("#tips-matches [data-pick]").forEach(b => b.onclick = () => {
+    const i = +b.dataset.pick, sg = b.dataset.sign, cur = tips.mine[i] || "";
+    const signs = TIPS_SIGNS[tipsK(tips.matches[i])];
+    tips.mine[i] = [...signs].filter(x => x === sg ? !cur.includes(x) : cur.includes(x)).join("");
+    b.classList.toggle("on", tips.mine[i].includes(sg));
+    tipsSave(); tipsAnalyse();
+  });
+  document.querySelectorAll("#tips-matches input[data-tf]").forEach(inp => inp.oninput = () => {
+    const m = tips.matches[+inp.dataset.i], f = inp.dataset.tf;
+    if (f === "home" || f === "away") { m[f] = inp.value; m.p = null; m.p_source = null; }
+    else {
+      const k = tipsK(m);
+      m[f] = m[f] && m[f].length === k ? m[f] : Array(k).fill(null);
+      m[f][+inp.dataset.j] = tipsNum(inp.value);
+      if (f === "odds" && m.p_source === "Danske Spil") m.p = null;
+    }
+    tipsSave(); clearTimeout(tipsTimer); tipsTimer = setTimeout(tipsAnalyse, 350);
+  });
+  document.querySelectorAll("#tips-matches [data-del]").forEach(b => b.onclick = () => {
+    const i = +b.dataset.del;
+    tips.matches.splice(i, 1); tips.mine.splice(i, 1); tipsSave(); renderTips();
+  });
+  document.querySelectorAll("#tips-matches [data-two]").forEach(b => b.onclick = () => {
+    const m = tips.matches[+b.dataset.two], k = tipsK(m) === 3 ? 2 : 3;
+    const resize = a => a ? (k === 2 ? [a[0], a[2]] : [a[0], null, a[1]]) : null;
+    m.odds = resize(m.odds) || Array(k).fill(null); m.crowd = resize(m.crowd) || Array(k).fill(null);
+    m.trend = null; m.p = null; m.p_source = null; tips.mine[+b.dataset.two] = "";
+    tipsSave(); renderTips();
+  });
+  tipsFill();
+  tipsAnalyse();
+}
+
+async function tipsAnalyse() {
+  if (!tips.matches.length) return;
+  const st = tipsSettings();
+  const mine = tips.mine.every(x => x) ? tips.mine : null;
+  const seq = ++tipsSeq;
+  let r;
+  try {
+    r = await api("/api/tips/analyse", { method: "POST", body: JSON.stringify({
+      matches: tips.matches.map(m => ({ home: m.home || "", away: m.away || "", league: m.league || null,
+        odds: m.odds && m.odds.every(x => x > 1) ? m.odds : null,
+        crowd: m.crowd && m.crowd.every(x => x != null && x >= 0) ? m.crowd : null,
+        trend: m.trend || null, p: m.p || null, p_source: m.p_source || null })),
+      payout: st.payout, stake: st.stake, pool: st.pool || null, budget: st.budget || null, mine }) });
+  } catch (e) { if (seq === tipsSeq) $("tips-result").innerHTML = `<div class="note">${esc(e.message)}</div>`; return; }
+  if (seq !== tipsSeq) return;
+  tipsRes = r;
+  tipsFill();
+}
+
+// Chance and p/q under each sign, and the result cards, filled in place so typing keeps focus.
+function tipsFill() {
+  const r = tipsRes;
+  if (!r || r.matches.length !== tips.matches.length) return;
+  r.matches.forEach((m, i) => {
+    const src = document.querySelector(`[data-src="${i}"]`);
+    if (src) src.textContent = m.p_source ? `Chance from ${m.p_source}` : "";
+    (m.p || []).forEach((p, j) => {
+      const el = document.querySelector(`[data-info="${i}-${j}"]`);
+      if (!el) return;
+      const ratio = m.ratio ? m.ratio[j] : null;
+      const trend = tips.matches[i].trend ? ` · trend ${tips.matches[i].trend[j]}%` : "";
+      el.innerHTML = `${pct(p, 0)}` + (ratio != null ? ` · <b class="${ratio >= 1.05 ? "up" : ratio <= 0.95 ? "down" : ""}">${num(ratio)}</b>` : "") + trend;
+    });
+  });
+  if (r.error) { $("tips-result").innerHTML = `<div class="note">${esc(r.error)}</div>`; return; }
+  const need = 1 / r.payout;
+  const card = (title, c, extra = "") => !c ? "" : c.error ? `<div class="tipscard"><h3>${title}</h3><p class="muted">${esc(c.error)}</p></div>` :
+    `<div class="tipscard"><h3>${title}</h3><div class="cp">${c.coupon.map(esc).join(" / ")}</div><dl>
+      <dt>Rows</dt><dd>${c.rows} · ${tipsKr(c.cost)}</dd>
+      <dt>All right</dt><dd>${pct(c.chance, 2)} (${oneIn(c.chance)})</dd>
+      <dt>Average p/q</dt><dd><b class="${c.ratio >= need ? "pos" : "neg"}">${num(c.ratio)}</b> <span class="muted">(needs about ${num(need)})</span></dd>
+      <dt>Expected back</dt><dd>${tipsKr(c.ev)}</dd>
+      <dt>Expected profit</dt><dd class="${c.profit >= 0 ? "pos" : "neg"}">${c.profit >= 0 ? "+" : ""}${tipsKr(c.profit)}</dd></dl>${extra}</div>`;
+  const s = r.suggestion;
+  const useBtn = s && !s.error ? (s.profit < 0 ? `<p class="muted" style="margin:6px 0 0">No coupon within the budget pays off on average at a ${Math.round(r.payout * 100)}% payout share: this one loses least.</p>` : "")
+    + `<button class="small" id="tips-use" style="margin-top:8px">Use as my coupon</button>` : "";
+  const best = r.best_rows.map(b => `<tr><td class="cp" style="font-family:ui-monospace,monospace">${esc(b.row)}</td><td>${oneIn(b.chance)}</td><td>${num(b.ratio)}</td><td>${tipsKr(b.ev)}</td></tr>`).join("");
+  $("tips-result").innerHTML = `<div class="tipsres">
+      ${tips.mine.every(x => x) ? card("My coupon", r.mine) : `<div class="tipscard"><h3>My coupon</h3><p class="muted">Click the signs you want (several in a match is a gardering) to see what your coupon is worth.</p></div>`}
+      ${card(`Suggestion within ${tipsKr(tipsSettings().budget || 0)}`, s, useBtn)}
+      ${card("All favourites", r.favourites)}
+      <div class="tipscard"><h3>Best single rows</h3><div class="scroll"><table><tr><th>Row</th><th>All right</th><th>p/q</th><th>Worth</th></tr>${best}</table></div></div>
+    </div>
+    <p class="muted" style="font-size:12px">A row is worth the pool share it wins times the chance it comes in. ${r.rows_sold
+      ? `With a pool of ${tipsKr(r.pool)} and ${Math.round(r.payout * 100)}% paid out, about ${r.rows_sold.toLocaleString("da-DK")} rows were sold; the others with the same row are counted from that.`
+      : `Without a pool, a row is worth payout share × stake × p/q.`}
+      A coupon pays off on average when its p/q is above 1 / payout share (${num(need)}). Only the top prize (all right) is counted, and the tippers' picks are taken as independent between matches. The chances use Danske Spil's odds without their margin unless Pinnacle's price is shown; those have about 10% margin, so small differences can be noise.</p>`;
+  const u = $("tips-use");
+  if (u) u.onclick = () => { tips.mine = [...s.coupon]; tipsSave(); renderTips(); };
+}
+
+async function tipsPinnacle(fetch) {
+  if (!tips.matches.length) return;
+  const btn = $("tips-pin");
+  if (fetch) { btn.disabled = true; btn.textContent = "Fetching…"; }
+  let r;
+  try {
+    r = await api("/api/tips/pinnacle", { method: "POST", body: JSON.stringify({ fetch,
+      matches: tips.matches.map(m => ({ home: m.home || "", away: m.away || "", league: m.league || null,
+        odds: m.odds && m.odds.every(x => x > 1) ? m.odds : null, crowd: m.crowd && m.crowd.every(x => x != null) ? m.crowd : null })) }) });
+  } catch (e) { $("tips-msg").insertAdjacentHTML("beforeend", `<div class="note">${esc(e.message)}</div>`); btn.disabled = false; renderTips(); return; }
+  btn.disabled = false;
+  let got = 0;
+  r.matches.forEach((x, i) => { if (x.p && tips.matches[i]) { tips.matches[i].p = x.p; tips.matches[i].p_source = x.p_source; got++; } });
+  tipsCost = r.cost;
+  tipsSave();
+  const c = r.credits || {};
+  const msgs = [...r.messages];
+  if (fetch || got) msgs.unshift(`Pinnacle prices for ${got} of ${tips.matches.length} matches` +
+    (c.remaining != null ? ` · ${c.remaining} of 500 credits left.` : "."));
+  if (r.cost) msgs.push(`Getting the missing leagues costs ${r.cost} credit${r.cost > 1 ? "s" : ""}.`);
+  if (msgs.length) $("tips-msg").insertAdjacentHTML("beforeend", msgs.map(m => `<div class="note">${esc(m)}</div>`).join(""));
+  renderTips();
+}
+
+$("tips-pin").onclick = () => { $("tips-msg").innerHTML = ""; tipsPinnacle(true); };
+$("tips-add").onclick = () => {
+  tips.matches.push({ home: "", away: "", league: null, odds: [null, null, null], crowd: [null, null, null], trend: null, p: null, p_source: null });
+  tips.mine.push(""); tipsSave(); renderTips();
+};
+$("tips-clear").onclick = () => {
+  tips = { name: null, game: null, matches: [], mine: [] }; tipsRes = null; tipsCost = 0;
+  $("tips-msg").innerHTML = ""; tipsSave(); renderTips();
+};
+["tips-pool", "tips-payout", "tips-stake", "tips-budget"].forEach(id => $(id).addEventListener("input", () => {
+  tipsSaveSettings(); clearTimeout(tipsTimer); tipsTimer = setTimeout(tipsAnalyse, 350);
+}));
+
 // ------------------------------------------------------------------ init
 function showTab(name) {
-  if (!["matches", "bets", "us", "stats"].includes(name)) name = "matches";
+  if (!["matches", "bets", "us", "tips", "stats"].includes(name)) name = "matches";
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
   $("tab-matches").hidden = name !== "matches";
   $("tab-bets").hidden = name !== "bets";
   $("tab-stats").hidden = name !== "stats";
   $("tab-us").hidden = name !== "us";
+  $("tab-tips").hidden = name !== "tips";
   document.body.dataset.tab = name;
+  if (name === "tips") renderTips();
   if (name === "us") loadUs();
   store.set("tab", name);
   if (name === "stats") loadStats();

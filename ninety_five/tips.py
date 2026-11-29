@@ -1,0 +1,376 @@
+"""Tips: Danske Spil's pool coupons (Tips 13, Tips 12, Tips 5, NBA coupons).
+
+Why
+---
+On Tips you play against the other tippers, not against Danske Spil: the
+stakes, minus Danske Spil's share, form a pool that the coupons with every
+match right share. So a row is worth what it wins times how often it wins,
+and what it wins depends on how many others have the same row. A row is
+worth about
+
+    payout share x stake x p / q
+
+where p is the chance the row comes in (Pinnacle's fair prices, or Danske
+Spil's own odds without their margin) and q is the share of all rows sold
+that are this row ("Andre tippere %", multiplied over the matches). A sign
+the crowd underrates (p/q above 1) makes every row with it worth more.
+
+With the pool and the payout share known, the number of rows sold follows
+(pool / (payout share x stake)) and a row's value is worked out properly:
+the expected share of the pool when the number of others with the row is
+Poisson(rows sold x q). For rare rows in a small pool that is close to the
+whole pool, less than the simple formula says.
+
+Simplifications, stated on the page: only the top prize (every match right)
+is counted, and the tippers' choices are taken as independent between
+matches (so q of a row is the product of its signs' shares).
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+import re
+import time
+
+from .import_odds import find_match
+from .value import devig_power
+
+SIGNS = {3: "1X2", 2: "12"}
+MAX_ROWS = 50_000   # a coupon bigger than this isn't evaluated row by row
+BEAM = 400          # partial rows kept while looking for the best rows
+
+ODDS = re.compile(r"^\d+,\d{2}$")
+PCT = re.compile(r"(\d{1,3}(?:[.,]\d+)?)\s*%")
+POOL = re.compile(r"^(\d{1,3}(?:\.\d{3})*|\d+)\s*kr\.?$")
+STAKE = re.compile(r"^(\d+)\s*kr\.?\s*Indsats per række", re.I)
+GAME = re.compile(r"^Tips\s+\d+$", re.I)
+COUNTDOWN = re.compile(r"^(\d+t(\s*\d+m)?|\d+m|\d{1,2}[:.]\d{2})$")
+LABELS = {"1", "x", "2", "uafgjort", "andre tippere", "tendens"}
+STOP = {"kuponindstillinger", "køb kupon"}
+
+
+# ----------------------------------------------------------------- reading
+def _is_name(line: str) -> bool:
+    return (line.lower() not in LABELS and not ODDS.match(line) and not PCT.search(line)
+            and not COUNTDOWN.match(line) and not line.isdigit())
+
+
+def _split_pct(values: list[float], k: int) -> tuple[list | None, list | None]:
+    """Other tippers' and trend percentages from a match's percentages, which
+    come per row (all of one, then the other) or per column (alternating)."""
+    if len(values) < k:
+        return None, None
+    if len(values) < 2 * k:
+        return values[:k], None
+    rows = (values[:k], values[k:2 * k])
+    cols = (values[0:2 * k:2], values[1:2 * k:2])
+    off = lambda pair: sum(abs(sum(x) - 100) for x in pair)
+    return list(min((rows, cols), key=off))  # per row wins a tie
+
+
+def _num(s: str) -> float | int:
+    v = float(s.replace(",", "."))
+    return int(v) if v.is_integer() else v
+
+
+def parse_page(text: str, title: str = "") -> dict | None:
+    """A Tips coupon page as the bookmark button sends it: {"name", "game",
+    "pool", "stake", "matches": [{"home", "away", "league", "odds", "crowd",
+    "trend"}]}, or None for any other page. crowd/trend are percentages
+    (None when "Andre tippere %" is switched off)."""
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    lower = [l.lower() for l in lines]
+    if "kampe" not in lower:
+        return None
+    game_at = next((i for i, l in enumerate(lines) if GAME.match(l)), None)
+    if game_at is None and "tips" not in title.lower():
+        return None
+    start = lower.index("kampe") + 1
+    # Match blocks: "<n>" then two team names, numbered from 1.
+    heads, n = [], 1
+    for i in range(start, len(lines) - 2):
+        if lower[i] in STOP:
+            break
+        if lines[i] == str(n) and _is_name(lines[i + 1]) and _is_name(lines[i + 2]):
+            heads.append(i)
+            n += 1
+    end = next((i for i in range(start, len(lines)) if lower[i] in STOP), len(lines))
+    matches = []
+    for h, nxt in zip(heads, heads[1:] + [end]):
+        home, away, block = lines[h + 1], lines[h + 2], lines[h + 3:nxt]
+        k = 3 if any(l.lower() in ("x", "uafgjort") for l in block) else 2
+        odds = [_num(l) for l in block if ODDS.match(l)][:k]
+        pct = [_num(v) for l in block for v in PCT.findall(l)]
+        crowd, trend = _split_pct(pct, k)
+        others = [l for l in block if _is_name(l) and l not in (home, away)]
+        matches.append({"home": home, "away": away, "league": others[-1] if others else None,
+                        "odds": odds if len(odds) == k else None, "crowd": crowd, "trend": trend})
+    if not matches:
+        return None
+    pool = next((int(POOL.match(l).group(1).replace(".", "")) for l in lines[:game_at or start][-6:] if POOL.match(l)), None)
+    stake = next((int(STAKE.match(l).group(1)) for l in lines if STAKE.match(l)), None)
+    name = lines[game_at - 1] if game_at and not POOL.match(lines[game_at - 1]) else None
+    return {"name": name, "game": lines[game_at] if game_at is not None else None,
+            "pool": pool, "stake": stake, "matches": matches}
+
+
+# ------------------------------------------------------------------- maths
+def _probabilities(m: dict) -> tuple[list[float] | None, str | None]:
+    p = m.get("p")
+    if p and all(x is not None and x >= 0 for x in p) and sum(p) > 0:
+        s = sum(p)
+        return [x / s for x in p], m.get("p_source") or "given"
+    odds = m.get("odds")
+    if odds and all(o and o > 1 for o in odds):
+        return [float(x) for x in devig_power([float(o) for o in odds])], "Danske Spil"
+    return None, None
+
+
+def analyse(matches: list[dict], cfg: dict, mine: list[str] | None = None, budget: float | None = None) -> dict:
+    """Per sign: p, the other tippers' share q and p/q; the value of the
+    coupon `mine` (one string of signs per match, e.g. ["1", "X2", "1X2"]);
+    the best single rows; and with a budget (kr) the best coupon of sikre,
+    halv- and helgarderinger within it."""
+    payout = float(cfg.get("payout") or 0.5)
+    stake = float(cfg.get("stake") or 5)
+    pool = float(cfg["pool"]) if cfg.get("pool") else None
+    rows_sold = round(pool / (payout * stake)) if pool else None
+    out, problems = [], []
+    for i, m in enumerate(matches, 1):
+        p, source = _probabilities(m)
+        crowd = m.get("crowd")
+        label = f"match {i} ({m.get('home') or '?'} – {m.get('away') or '?'})"
+        if p is None:
+            problems.append(f"No odds or Pinnacle price for {label}.")
+        if not crowd or len(crowd) not in SIGNS or sum(crowd) <= 0:
+            problems.append(f"No 'Andre tippere' % for {label}.")
+        elif p is not None and len(crowd) != len(p):
+            problems.append(f"{label} has {len(p)} prices but {len(crowd)} percentages.")
+        q = [max(c, 1e-6) / sum(crowd) for c in crowd] if crowd and sum(crowd) > 0 else None
+        ratio = [a / b for a, b in zip(p, q)] if p and q and len(p) == len(q) else None
+        out.append({**m, "p": p, "p_source": source, "q": q, "ratio": ratio,
+                    "signs": SIGNS.get(len(p or crowd or []), "1X2")})
+    result = {"matches": out, "rows_sold": rows_sold, "payout": payout, "stake": stake, "pool": pool}
+    if problems:
+        return {**result, "error": " ".join(problems) +
+                " Switch on 'Andre tippere %' on the coupon before importing, or type the numbers in."}
+
+    def value(prow: float, qrow: float) -> float:
+        if rows_sold:
+            lam = rows_sold * qrow
+            return pool * prow * ((1 - math.exp(-lam)) / lam if lam > 1e-9 else 1.0)
+        return payout * stake * prow / qrow
+
+    def evaluate(coupon: list[str]) -> dict:
+        idx = []
+        for signs, m in zip(coupon, out):
+            ix = [m["signs"].index(s) for s in m["signs"] if s in signs.upper()]
+            if not ix:
+                return {"error": "Pick at least one sign in every match."}
+            idx.append(ix)
+        n = math.prod(len(ix) for ix in idx)
+        if n > MAX_ROWS:
+            return {"error": f"{n} rows is too many to work out."}
+        chance = ev = ratio_sum = 0.0
+        for combo in itertools.product(*idx):
+            prow = math.prod(m["p"][j] for m, j in zip(out, combo))
+            qrow = math.prod(m["q"][j] for m, j in zip(out, combo))
+            chance += prow
+            ev += value(prow, qrow)
+            ratio_sum += prow / qrow
+        cost = n * stake
+        return {"coupon": ["".join(m["signs"][j] for j in ix) for m, ix in zip(out, idx)], "rows": n, "cost": cost,
+                "chance": chance, "ev": ev, "profit": ev - cost, "ratio": ratio_sum / n}
+
+    result["favourites"] = evaluate([m["signs"][max(range(len(m["p"])), key=m["p"].__getitem__)] for m in out])
+    if mine:
+        result["mine"] = evaluate(mine) if len(mine) == len(out) else {"error": "One choice per match."}
+    result["best_rows"] = _best_rows(out, value, stake)
+    if budget:
+        result["suggestion"] = _suggest(out, evaluate, budget, stake)
+    return result
+
+
+def _best_rows(out: list[dict], value, stake: float, n: int = 8) -> list[dict]:
+    beam = [(0.0, ())]
+    for m in out:
+        beam = sorted(((lr + math.log(r), combo + (j,)) for lr, combo in beam for j, r in enumerate(m["ratio"])),
+                      reverse=True)[:BEAM]
+    rows = []
+    for _, combo in beam:
+        prow = math.prod(m["p"][j] for m, j in zip(out, combo))
+        qrow = math.prod(m["q"][j] for m, j in zip(out, combo))
+        ev = value(prow, qrow)
+        rows.append({"row": "".join(m["signs"][j] for m, j in zip(out, combo)), "chance": prow,
+                     "ratio": prow / qrow, "ev": ev, "profit": ev - stake})
+    return sorted(rows, key=lambda r: -r["ev"])[:n]
+
+
+def _suggest(out: list[dict], evaluate, budget: float, stake: float) -> dict:
+    """The coupon with the highest expected profit within the budget. Each
+    match takes its best 1, 2 or 3 signs by p/q; the sizes are chosen over
+    all matches at once (by the value without a pool, which multiplies over
+    matches), then the candidates are valued exactly."""
+    max_rows = int(budget // stake)
+    if max_rows < 1:
+        return {"error": f"The budget is less than one row ({stake:g} kr)."}
+    states: dict[int, tuple[float, list[str]]] = {1: (0.0, [])}
+    for m in out:
+        order = sorted(range(len(m["ratio"])), key=lambda j: -m["ratio"][j])
+        nxt: dict[int, tuple[float, list[str]]] = {}
+        for rows, (score, picks) in states.items():
+            for size in range(1, len(order) + 1):
+                r = rows * size
+                if r > max_rows:
+                    break
+                top = sorted(order[:size])
+                cand = (score + math.log(sum(m["ratio"][j] for j in top)),
+                        picks + ["".join(m["signs"][j] for j in top)])
+                if r not in nxt or cand[0] > nxt[r][0]:
+                    nxt[r] = cand
+        states = nxt
+    best = None
+    for rows, (_, picks) in states.items():
+        e = evaluate(picks)
+        if "error" not in e and (best is None or (e["profit"], -e["rows"]) > (best["profit"], -best["rows"])):
+            best = e
+    return best or {"error": "No coupon fits the budget."}
+
+
+# --------------------------------------------------------------- Pinnacle
+# Danske Spil's league names (as on the coupon) -> The Odds API sport key.
+# Extend when a coupon shows a league that isn't here.
+LEAGUES = {
+    "argentina primera division": "soccer_argentina_primera_division",
+    "chile primera division": "soccer_chile_campeonato",
+    "premier league": "soccer_epl",
+    "england premier league": "soccer_epl",
+    "championship": "soccer_efl_champ",
+    "league one": "soccer_england_league1",
+    "league two": "soccer_england_league2",
+    "la liga": "soccer_spain_la_liga",
+    "laliga": "soccer_spain_la_liga",
+    "serie a": "soccer_italy_serie_a",
+    "bundesliga": "soccer_germany_bundesliga",
+    "2. bundesliga": "soccer_germany_bundesliga2",
+    "ligue 1": "soccer_france_ligue_one",
+    "eredivisie": "soccer_netherlands_eredivisie",
+    "superliga": "soccer_denmark_superliga",
+    "3f superliga": "soccer_denmark_superliga",
+    "nba": "basketball_nba",
+    "usa nba": "basketball_nba",
+    "nhl": "icehockey_nhl",
+}
+CACHE_SECONDS = 3600   # a league fetched for Tips is reused for an hour
+_events: dict[str, tuple[float, list]] = {}
+
+
+def league_sport(league: str | None) -> str | None:
+    if not league:
+        return None
+    key = re.sub(r"\s+", " ", league.strip().lower())
+    return LEAGUES.get(key)
+
+
+def _h2h(event: dict, k: int, books: tuple[str, ...]) -> list[float] | None:
+    """[home, (draw,) away] from the first book in `books` quoting them all."""
+    names = [event.get("home_team"), "Draw", event.get("away_team")] if k == 3 else [event.get("home_team"), event.get("away_team")]
+    by_key = {b.get("key"): b for b in event.get("bookmakers", [])}
+    for book in books:
+        for market in by_key.get(book, {}).get("markets", []):
+            if market.get("key") != "h2h":
+                continue
+            prices = {o.get("name"): o.get("price") for o in market.get("outcomes", [])}
+            if all(prices.get(n) for n in names) and len(prices) == k:
+                return [float(prices[n]) for n in names]
+    return None
+
+
+def _fit(m: dict, rows: list[dict]) -> tuple[dict | None, bool]:
+    """The row for a coupon match (either team order): (row, swapped)."""
+    row = find_match(m["home"], m["away"], rows)
+    if row is not None:
+        return row, False
+    row = find_match(m["away"], m["home"], rows)
+    return row, row is not None
+
+
+def _fair(prices: list[float], swapped: bool) -> list[float]:
+    p = [float(x) for x in devig_power(prices)]
+    return p[::-1] if swapped else p
+
+
+def pinnacle(history, matches: list[dict], fetch: bool = False, now=None) -> dict:
+    """Pinnacle's fair probabilities for a coupon's matches. Free first: the
+    prices already stored for board matches (football) and NBA games. With
+    fetch=True, leagues still missing are fetched (1 credit per league, h2h
+    only, each league at most once an hour). Returns {"matches": [{"p",
+    "p_source"} or {}], "messages": [...], "cost": credits that a fetch of
+    the missing leagues would take}."""
+    import pandas as pd
+
+    from . import sharp_odds
+
+    now = now or pd.Timestamp.now(tz="UTC")
+    found: list[dict] = [{} for _ in matches]
+    messages: list[str] = []
+    board = [r for r in history.board(days=10, now=now)]
+    nba = history.us_games("NBA", now)
+    for i, m in enumerate(matches):
+        k = len(m.get("odds") or m.get("crowd") or [])
+        rows = board if k == 3 else nba
+        row, swapped = _fit(m, rows) if m.get("home") and m.get("away") else (None, False)
+        sharp = history.sharp_for(row["key"]) if row else None
+        if not sharp:
+            continue
+        pr = sharp["prices"]
+        names = ["1", "X", "2"] if k == 3 else ["ML 1", "ML 2"]
+        if all(n in pr for n in names):
+            found[i] = {"p": _fair([pr[n]["odds"] for n in names], swapped),
+                        "p_source": f"Pinnacle {pd.Timestamp(sharp['fetched_at']).tz_convert('Europe/Copenhagen'):%d/%m %H:%M}"}
+    missing = {}
+    for i, m in enumerate(matches):
+        if found[i]:
+            continue
+        sport = league_sport(m.get("league"))
+        if sport:
+            missing.setdefault(sport, []).append(i)
+        elif m.get("league"):
+            messages.append(f"No Pinnacle source known for '{m['league']}': Danske Spil's odds are used.")
+    cost = sum(1 for s in missing if not (s in _events and time.time() - _events[s][0] < CACHE_SECONDS))
+    if fetch and missing:
+        key = sharp_odds.api_key()
+        state = history.odds_api_state(now)
+        for sport, idx in missing.items():
+            hit = _events.get(sport)
+            if not (hit and time.time() - hit[0] < CACHE_SECONDS):
+                if not key:
+                    messages.append(f"No {sharp_odds.KEY_NAME} in .env")
+                    break
+                if state["remaining"] is not None and state["remaining"] - 1 < sharp_odds.RESERVE:
+                    messages.append(f"Only {state['remaining']} credits left this month: kept for football.")
+                    break
+                try:
+                    events, headers = sharp_odds._get(f"sports/{sport}/odds", {
+                        "apiKey": key, "regions": "eu", "markets": "h2h", "oddsFormat": "decimal",
+                        "bookmakers": ",".join(sharp_odds.BOOKS)})
+                except Exception as exc:
+                    messages.append(f"Pinnacle prices unavailable for {sport}: {type(exc).__name__}")
+                    continue
+                remaining = int(headers["remaining"]) if headers.get("remaining") is not None else None
+                history.log_odds_api(now.isoformat(timespec="seconds"), f"tips:{sport}", int(headers.get("last") or 1), remaining)
+                state["remaining"] = remaining if remaining is not None else state["remaining"]
+                _events[sport] = (time.time(), events if isinstance(events, list) else [])
+            rows = [{"home": e.get("home_team", ""), "away": e.get("away_team", ""), "event": e} for e in _events[sport][1]]
+            for i in idx:
+                m = matches[i]
+                k = len(m.get("odds") or m.get("crowd") or [])
+                row, swapped = _fit(m, rows)
+                prices = _h2h(row["event"], k, sharp_odds.BOOKS) if row else None
+                if prices:
+                    found[i] = {"p": _fair(prices, swapped), "p_source": "Pinnacle (just fetched)"}
+                else:
+                    messages.append(f"No Pinnacle price found for {m['home']} – {m['away']}.")
+        cost = 0
+    return {"matches": found, "messages": messages, "cost": cost}

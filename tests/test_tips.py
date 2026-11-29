@@ -1,0 +1,255 @@
+"""Tips: Danske Spil's pool coupons (excerpts of a real coupon page)."""
+
+import math
+
+import pytest
+
+from ninety_five import tips
+
+TITLE = "Spil Tips 13 eller Tips 12 -APP_POOLS_SEO_PAGE_TITLE_POOL"
+# The page as Chrome's text reader saw it (odds on, "Andre tippere %" off).
+PLAIN = """Tilbage
+
+7.500 kr.
+Spilstop om 2t 28m, 00:25
+Nattens kampe
+Tips 5
+Matematisk
+Enkelt
+Vælg antal rækker
+Lynspil
+Kampe
+1
+x
+2
+1
+Boca Juniors
+Gimnasia Y Esgrima La Plata
+1
+1,36
+X
+4,75
+2
+8,00
+2
+Audax Italiano
+CD Palestino
+1
+2,35
+X
+3,25
+2
+2,70
+3
+CD Everton Vina Del Mar
+CD O Higgins
+1
+1,87
+X
+3,50
+2
+3,50
+4
+Nublense
+Cobresal
+1
+1,61
+X
+3,85
+2
+4,50
+5
+Deportes Union La Calera
+Universidad De Concepcion
+1
+1,83
+X
+3,50
+2
+3,75
+Kuponindstillinger
+Odds
+Andre tippere %
+Detaljeret visning
+KØB KUPON
+Ryd alt
+Helgarderinger
+0
+Halvgarderinger
+0
+Sikre
+0
+Rækker
+0
+5 kr. Indsats per række
+Køb
+0 kr.
+"""
+
+CROWD = [(61, 24, 15), (42, 31, 27), (47, 30, 23), (58, 22, 20), (51, 29, 20)]
+TREND = [(64, 21, 15), (40, 27, 33), (48, 25, 27), (54, 24, 22), (50, 26, 24)]
+
+
+def _detailed(column_wise: bool) -> str:
+    """The same page with "Andre tippere %" and "Detaljeret visning" on, the
+    percentages either per column (as the phone shows them) or per row."""
+    out = PLAIN.split("Kuponindstillinger")[0]
+    for (c, t), last in zip(zip(CROWD, TREND), ("8,00", "2,70", "3,50", "4,50", "3,75")):
+        if column_wise:  # "Andre tippere 60% / Tendens 64%" under each button
+            pct = "\n".join(("Andre tippere\n" if j == 0 else "") + f"{a}%\n" + ("Tendens\n" if j == 0 else "") + f"{b}%"
+                            for j, (a, b) in enumerate(zip(c, t)))
+        else:
+            pct = "Andre tippere\n" + "\n".join(f"{a}%" for a in c) + "\nTendens\n" + "\n".join(f"{b}%" for b in t)
+        marker = f"2\n{last}\n"
+        out = out.replace(marker, marker + pct + "\n2t 26m\nChile Primera Division\n", 1)
+    return out + "Kuponindstillinger\n5 kr. Indsats per række\n"
+
+
+def test_plain_coupon_page():
+    c = tips.parse_page(PLAIN, TITLE)
+    assert (c["name"], c["game"], c["pool"], c["stake"]) == ("Nattens kampe", "Tips 5", 7500, 5)
+    assert [(m["home"], m["away"]) for m in c["matches"]][:2] == [("Boca Juniors", "Gimnasia Y Esgrima La Plata"),
+                                                                  ("Audax Italiano", "CD Palestino")]
+    assert len(c["matches"]) == 5
+    assert c["matches"][0]["odds"] == [1.36, 4.75, 8.00]
+    assert c["matches"][4]["odds"] == [1.83, 3.50, 3.75]
+    assert c["matches"][0]["crowd"] is None
+
+
+@pytest.mark.parametrize("column_wise", [True, False])
+def test_other_tippers_and_trend_either_layout(column_wise):
+    c = tips.parse_page(_detailed(column_wise), TITLE)
+    assert [m["crowd"] for m in c["matches"]] == [list(x) for x in CROWD]
+    assert [m["trend"] for m in c["matches"]] == [list(x) for x in TREND]
+    assert c["matches"][1]["odds"] == [2.35, 3.25, 2.70]
+    assert c["matches"][1]["league"] == "Chile Primera Division"
+
+
+def test_two_way_coupon():
+    text = ("10.000 kr.\nNBA natten\nTips 6\nKampe\n1\n2\n1\nBoston Celtics\nMiami Heat\n1\n1,40\n2\n2,90\n"
+            "Andre tippere\n70%\n30%\n2\nDenver Nuggets\nHouston Rockets\n1\n1,95\n2\n1,85\nAndre tippere\n48%\n52%\n"
+            "Kuponindstillinger\n")
+    c = tips.parse_page(text, TITLE)
+    assert [m["odds"] for m in c["matches"]] == [[1.40, 2.90], [1.95, 1.85]]
+    assert [m["crowd"] for m in c["matches"]] == [[70, 30], [48, 52]]
+
+
+def test_other_pages_are_not_coupons():
+    assert tips.parse_page("Sportsgrene\n/\nFodbold\nKampvinder\n1\n2,70\nX\n3,40\n2\n2,60", "Lens - Marseille | Ligue 1 Odds") is None
+
+
+# ------------------------------------------------------------------ maths
+M = [{"home": h, "away": a, "odds": o, "crowd": list(c)} for (h, a), o, c in zip(
+    [("Boca", "Gimnasia"), ("Audax", "Palestino"), ("Everton", "O'Higgins"), ("Nublense", "Cobresal"), ("La Calera", "UdeC")],
+    [[1.36, 4.75, 8.00], [2.35, 3.25, 2.70], [1.87, 3.50, 3.50], [1.61, 3.85, 4.50], [1.83, 3.50, 3.75]], CROWD)]
+CFG = {"payout": 0.5, "stake": 5}
+
+
+def test_probabilities_and_ratios():
+    a = tips.analyse(M, CFG)
+    m = a["matches"][0]
+    assert abs(sum(m["p"]) - 1) < 1e-9 and m["p"][0] > m["p"][1] > m["p"][2]
+    assert m["p_source"] == "Danske Spil"
+    assert m["ratio"] == pytest.approx([p / q for p, q in zip(m["p"], [0.61, 0.24, 0.15])])
+    assert m["ratio"][0] > 1 > m["ratio"][2]  # the crowd overplays Gimnasia
+
+
+def test_a_given_probability_wins_over_the_odds():
+    a = tips.analyse([{**M[0], "p": [0.5, 0.3, 0.2], "p_source": "Pinnacle"}] + M[1:], CFG)
+    assert a["matches"][0]["p"] == [0.5, 0.3, 0.2] and a["matches"][0]["p_source"] == "Pinnacle"
+
+
+def test_coupon_value_without_a_pool_is_payout_times_p_over_q():
+    a = tips.analyse(M, CFG, mine=["1", "2", "12", "X2", "2"])
+    mine, ms = a["mine"], a["matches"]
+    assert mine["rows"] == 4 and mine["cost"] == 20
+    idx = [[0], [2], [0, 2], [1, 2], [2]]
+    chance = math.prod(sum(m["p"][i] for i in ix) for m, ix in zip(ms, idx))
+    assert mine["chance"] == pytest.approx(chance)
+    value = 0.5 * 5 * math.prod(sum(m["ratio"][i] for i in ix) for m, ix in zip(ms, idx))
+    assert mine["ev"] == pytest.approx(value)
+    assert mine["profit"] == pytest.approx(value - 20)
+
+
+def test_a_small_pool_pays_a_rare_row_close_to_the_whole_pool():
+    # 7,500 kr at 50% payout: 3,000 rows sold. A row nobody else has wins
+    # nearly all of it, not payout x stake x p/q (which would be far more).
+    a = tips.analyse([{"home": "A", "away": "B", "odds": [2, 4, 4], "crowd": [99.999, 0.0005, 0.0005]}],
+                     {**CFG, "pool": 7500}, mine=["X"])
+    p = a["matches"][0]["p"][1]
+    assert a["rows_sold"] == 3000
+    assert a["mine"]["ev"] == pytest.approx(7500 * p, rel=0.02)
+    assert a["mine"]["ev"] < 0.5 * 5 * p / 0.000005
+
+
+def test_suggestion_keeps_to_the_budget_and_takes_the_best_signs():
+    a = tips.analyse(M, CFG, budget=20)
+    s = a["suggestion"]
+    assert s["cost"] <= 20
+    for signs, m in zip(s["coupon"], a["matches"]):
+        best = sorted(range(3), key=lambda i: -m["ratio"][i])[:len(signs)]
+        assert sorted("1X2"[i] for i in best) == sorted(signs)
+    bigger = tips.analyse(M, CFG, budget=200)["suggestion"]
+    assert bigger["cost"] <= 200
+
+
+def test_best_rows_are_ranked_by_value():
+    a = tips.analyse(M, CFG)
+    rows = a["best_rows"]
+    assert [r["ev"] for r in rows] == sorted((r["ev"] for r in rows), reverse=True)
+    # Without a pool a row's value multiplies over matches: the best row has each match's best sign.
+    assert rows[0]["row"] == "".join("1X2"[max(range(3), key=m["ratio"].__getitem__)] for m in a["matches"])
+
+
+def test_missing_other_tippers_is_an_error_message():
+    a = tips.analyse([{**M[0], "crowd": None}] + M[1:], CFG)
+    assert a["error"] and "Andre tippere" in a["error"]
+
+
+# --------------------------------------------------------------- Pinnacle
+class _History:
+    def __init__(self):
+        self.logged = []
+
+    def board(self, days, now=None):
+        return []
+
+    def us_games(self, sport, now):
+        return []
+
+    def sharp_for(self, key):
+        return None
+
+    def odds_api_state(self, now):
+        return {"remaining": 400, "spent_today": 0, "last_fetch": {}}
+
+    def log_odds_api(self, at, sport, cost, remaining):
+        self.logged.append((sport, cost, remaining))
+
+
+CHILE_EVENT = {"home_team": "Audax Italiano", "away_team": "Palestino", "bookmakers": [
+    {"key": "pinnacle", "markets": [{"key": "h2h", "outcomes": [
+        {"name": "Audax Italiano", "price": 2.5}, {"name": "Draw", "price": 3.3}, {"name": "Palestino", "price": 2.9}]}]}]}
+
+
+def test_pinnacle_fetch_costs_one_credit_per_league_once_an_hour(monkeypatch):
+    from ninety_five import sharp_odds
+    tips._events.clear()
+    calls = []
+    monkeypatch.setattr(sharp_odds, "api_key", lambda: "k")
+    monkeypatch.setattr(sharp_odds, "_get", lambda path, params: calls.append((path, params["markets"])) or
+                        ([CHILE_EVENT], {"remaining": "399", "last": "1"}))
+    h = _History()
+    matches = [{"home": "Audax Italiano", "away": "CD Palestino", "league": "Chile Primera Division", "odds": [2.35, 3.25, 2.7]},
+               {"home": "Unknown FC", "away": "Other FC", "league": "Faroe Islands Premier", "odds": [2, 3.5, 3.5]}]
+    first = tips.pinnacle(h, matches, fetch=False)
+    assert first["cost"] == 1 and not first["matches"][0] and calls == []  # only says what it would cost
+    r = tips.pinnacle(h, matches, fetch=True)
+    p = r["matches"][0]["p"]
+    assert abs(sum(p) - 1) < 1e-9 and p[0] > p[2] > p[1]
+    assert calls == [("sports/soccer_chile_campeonato/odds", "h2h")]
+    assert h.logged == [("tips:soccer_chile_campeonato", 1, 399)]  # not the football board's own league log
+    assert any("Faroe Islands Premier" in m for m in r["messages"])
+    tips.pinnacle(h, matches, fetch=True)
+    assert len(calls) == 1  # reused within the hour
+    tips._events.clear()
