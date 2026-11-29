@@ -21,6 +21,10 @@ the expected share of the pool when the number of others with the row is
 Poisson(rows sold x q). For rare rows in a small pool that is close to the
 whole pool, less than the simple formula says.
 
+A guarantee for a sole winner ("Garanti til enlige 6'ere") adds, for each
+row, the chance of having it alone (e^-(rows sold x q)) times what the
+guarantee pays above the pool.
+
 Simplifications, stated on the page: only the top prize (every match right)
 is counted, and the tippers' choices are taken as independent between
 matches (so q of a row is the product of its signs' shares).
@@ -135,6 +139,7 @@ def analyse(matches: list[dict], cfg: dict, mine: list[str] | None = None, budge
     payout = float(cfg.get("payout") or 0.5)
     stake = float(cfg.get("stake") or 5)
     pool = float(cfg["pool"]) if cfg.get("pool") else None
+    guarantee = float(cfg.get("guarantee") or 0)
     rows_sold = round(pool / (payout * stake)) if pool else None
     out, problems = [], []
     for i, m in enumerate(matches, 1):
@@ -151,7 +156,8 @@ def analyse(matches: list[dict], cfg: dict, mine: list[str] | None = None, budge
         ratio = [a / b for a, b in zip(p, q)] if p and q and len(p) == len(q) else None
         out.append({**m, "p": p, "p_source": source, "q": q, "ratio": ratio,
                     "signs": SIGNS.get(len(p or crowd or []), "1X2")})
-    result = {"matches": out, "rows_sold": rows_sold, "payout": payout, "stake": stake, "pool": pool}
+    result = {"matches": out, "rows_sold": rows_sold, "payout": payout, "stake": stake, "pool": pool,
+              "guarantee": guarantee if pool else 0}
     if problems:
         return {**result, "error": " ".join(problems) +
                 " Switch on 'Andre tippere %' on the coupon before importing, or type the numbers in."}
@@ -159,7 +165,9 @@ def analyse(matches: list[dict], cfg: dict, mine: list[str] | None = None, budge
     def value(prow: float, qrow: float) -> float:
         if rows_sold:
             lam = rows_sold * qrow
-            return pool * prow * ((1 - math.exp(-lam)) / lam if lam > 1e-9 else 1.0)
+            share = pool * prow * ((1 - math.exp(-lam)) / lam if lam > 1e-9 else 1.0)
+            # "Garanti til enlige": alone with the row (no others, Poisson), at least the guarantee.
+            return share + prow * math.exp(-lam) * max(0.0, guarantee - pool)
         return payout * stake * prow / qrow
 
     def evaluate(coupon: list[str]) -> dict:
@@ -334,7 +342,11 @@ def pinnacle(history, matches: list[dict], fetch: bool = False, now=None) -> dic
         if found[i]:
             continue
         sport = league_sport(m.get("league"))
-        if sport:
+        k = len(m.get("odds") or m.get("crowd") or [])
+        if sport and k == 3 and not sport.startswith("soccer_"):
+            messages.append(f"{m['home']} – {m['away']}: Pinnacle's price includes overtime, the coupon's 1X2 is after "
+                            "regulation time: Danske Spil's odds are used.")
+        elif sport:
             missing.setdefault(sport, []).append(i)
         elif m.get("league"):
             messages.append(f"No Pinnacle source known for '{m['league']}': Danske Spil's odds are used.")

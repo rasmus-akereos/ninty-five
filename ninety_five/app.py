@@ -207,6 +207,7 @@ class TipsAnalyseIn(BaseModel):
     payout: float = Field(0.5, gt=0, le=1)
     stake: float = Field(5, gt=0)
     pool: float | None = Field(None, ge=0)
+    guarantee: float | None = Field(None, ge=0)
     budget: float | None = Field(None, ge=0, le=100_000)
     mine: list[str] | None = None
 
@@ -214,7 +215,8 @@ class TipsAnalyseIn(BaseModel):
 @app.post("/api/tips/analyse")
 def tips_analyse(req: TipsAnalyseIn) -> dict:
     """A Tips coupon's signs judged against the other tippers (tips.py)."""
-    return tips.analyse([m.model_dump() for m in req.matches], {"payout": req.payout, "stake": req.stake, "pool": req.pool},
+    return tips.analyse([m.model_dump() for m in req.matches], {"payout": req.payout, "stake": req.stake, "pool": req.pool,
+                                                           "guarantee": req.guarantee},
                         mine=req.mine, budget=req.budget)
 
 

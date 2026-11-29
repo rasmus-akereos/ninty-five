@@ -253,3 +253,26 @@ def test_pinnacle_fetch_costs_one_credit_per_league_once_an_hour(monkeypatch):
     tips.pinnacle(h, matches, fetch=True)
     assert len(calls) == 1  # reused within the hour
     tips._events.clear()
+
+
+def test_a_guarantee_for_a_sole_winner_adds_to_rare_rows():
+    m = [{"home": "A", "away": "B", "odds": [2, 4, 4], "crowd": [99.999, 0.0005, 0.0005]}]
+    base = tips.analyse(m, {**CFG, "pool": 7500}, mine=["X"])["mine"]["ev"]
+    g = tips.analyse(m, {**CFG, "pool": 7500, "guarantee": 50000}, mine=["X"])
+    p = g["matches"][0]["p"][1]
+    lam = 3000 * 0.000005
+    assert g["mine"]["ev"] == pytest.approx(base + p * math.exp(-lam) * (50000 - 7500))
+    # a common row is nearly never alone: the guarantee hardly changes it
+    common = tips.analyse(m, {**CFG, "pool": 7500, "guarantee": 50000}, mine=["1"])["mine"]["ev"]
+    assert common == pytest.approx(tips.analyse(m, {**CFG, "pool": 7500}, mine=["1"])["mine"]["ev"])
+
+
+def test_nba_coupon_with_a_draw_does_not_spend_a_credit_on_pinnacle(monkeypatch):
+    from ninety_five import sharp_odds
+    tips._events.clear()
+    monkeypatch.setattr(sharp_odds, "api_key", lambda: "k")
+    monkeypatch.setattr(sharp_odds, "_get", lambda path, params: (_ for _ in ()).throw(AssertionError("no fetch")))
+    matches = [{"home": "New York Knicks", "away": "Atlanta Hawks", "league": "NBA", "odds": [1.52, 13.5, 2.9]}]
+    r = tips.pinnacle(_History(), matches, fetch=True)
+    assert r["cost"] == 0 and not r["matches"][0]
+    assert any("overtime" in m for m in r["messages"])

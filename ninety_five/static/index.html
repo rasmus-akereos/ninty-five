@@ -329,6 +329,7 @@ a.bookmarklet { display: inline-block; padding: 3px 12px; border-radius: 999px; 
       <div><label for="tips-pool">Pool for all right (kr)</label><input id="tips-pool" inputmode="decimal" autocomplete="off"></div>
       <div><label for="tips-payout">Payout share (%)</label><input id="tips-payout" inputmode="decimal" autocomplete="off" value="50"></div>
       <div><label for="tips-stake">Stake per row (kr)</label><input id="tips-stake" inputmode="decimal" autocomplete="off" value="5"></div>
+      <div><label for="tips-guarantee" title="Garanti til enlige: the least a sole winner gets">Guarantee for a sole winner (kr)</label><input id="tips-guarantee" inputmode="decimal" autocomplete="off" placeholder="none"></div>
       <div><label for="tips-budget">Budget for a suggestion (kr)</label><input id="tips-budget" inputmode="decimal" autocomplete="off" value="20"></div>
     </div>
     <div class="tipsbtns">
@@ -1542,16 +1543,18 @@ function tipsImport(c) {
 
 function tipsSettings() {
   return { pool: tipsNum($("tips-pool").value), payout: (tipsNum($("tips-payout").value) || 50) / 100,
-           stake: tipsNum($("tips-stake").value) || 5, budget: tipsNum($("tips-budget").value) };
+           stake: tipsNum($("tips-stake").value) || 5, budget: tipsNum($("tips-budget").value),
+           guarantee: tipsNum($("tips-guarantee").value) };
 }
 function tipsSaveSettings() {
   store.set("tips-settings", JSON.stringify({ pool: $("tips-pool").value, payout: $("tips-payout").value,
-                                               stake: $("tips-stake").value, budget: $("tips-budget").value }));
+                                               stake: $("tips-stake").value, budget: $("tips-budget").value,
+                                               guarantee: $("tips-guarantee").value }));
 }
 (() => {
   try {
     const s = JSON.parse(store.get("tips-settings") || "null");
-    if (s) for (const k of ["pool", "payout", "stake", "budget"]) if (s[k] != null) $(`tips-${k}`).value = s[k];
+    if (s) for (const k of ["pool", "payout", "stake", "budget", "guarantee"]) if (s[k] != null) $(`tips-${k}`).value = s[k];
   } catch {}
 })();
 
@@ -1628,7 +1631,8 @@ async function tipsAnalyse() {
         odds: m.odds && m.odds.every(x => x > 1) ? m.odds : null,
         crowd: m.crowd && m.crowd.every(x => x != null && x >= 0) ? m.crowd : null,
         trend: m.trend || null, p: m.p || null, p_source: m.p_source || null })),
-      payout: st.payout, stake: st.stake, pool: st.pool || null, budget: st.budget || null, mine }) });
+      payout: st.payout, stake: st.stake, pool: st.pool || null, guarantee: st.guarantee || null,
+      budget: st.budget || null, mine }) });
   } catch (e) { if (seq === tipsSeq) $("tips-result").innerHTML = `<div class="note">${esc(e.message)}</div>`; return; }
   if (seq !== tipsSeq) return;
   tipsRes = r;
@@ -1670,8 +1674,9 @@ function tipsFill() {
       <div class="tipscard"><h3>Best single rows</h3><div class="scroll"><table><tr><th>Row</th><th>All right</th><th>p/q</th><th>Worth</th></tr>${best}</table></div></div>
     </div>
     <p class="muted" style="font-size:12px">A row is worth the pool share it wins times the chance it comes in. ${r.rows_sold
-      ? `With a pool of ${tipsKr(r.pool)} and ${Math.round(r.payout * 100)}% paid out, about ${r.rows_sold.toLocaleString("da-DK")} rows were sold; the others with the same row are counted from that.`
-      : `Without a pool, a row is worth payout share × stake × p/q.`}
+      ? `With a pool of ${tipsKr(r.pool)} and ${Math.round(r.payout * 100)}% paid out, about ${r.rows_sold.toLocaleString("da-DK")} rows were sold; the others with the same row are counted from that.` + (r.guarantee > r.pool
+        ? ` A sole winner gets at least ${tipsKr(r.guarantee)}: that is added for the chance of being alone with the row.` : "")
+      : `Without a pool, a row is worth payout share × stake × p/q` + (tipsSettings().guarantee ? " (enter the pool to count the guarantee)." : ".")}
       A coupon pays off on average when its p/q is above 1 / payout share (${num(need)}). Only the top prize (all right) is counted, and the tippers' picks are taken as independent between matches. The chances use Danske Spil's odds without their margin unless Pinnacle's price is shown; those have about 10% margin, so small differences can be noise.</p>`;
   const u = $("tips-use");
   if (u) u.onclick = () => { tips.mine = [...s.coupon]; tipsSave(); renderTips(); };
@@ -1710,7 +1715,7 @@ $("tips-clear").onclick = () => {
   tips = { name: null, game: null, matches: [], mine: [] }; tipsRes = null; tipsCost = 0;
   $("tips-msg").innerHTML = ""; tipsSave(); renderTips();
 };
-["tips-pool", "tips-payout", "tips-stake", "tips-budget"].forEach(id => $(id).addEventListener("input", () => {
+["tips-pool", "tips-payout", "tips-stake", "tips-budget", "tips-guarantee"].forEach(id => $(id).addEventListener("input", () => {
   tipsSaveSettings(); clearTimeout(tipsTimer); tipsTimer = setTimeout(tipsAnalyse, 350);
 }));
 
