@@ -265,6 +265,22 @@ def _suggest(out: list[dict], evaluate, budget: float, stake: float, rows: list[
     return best or {"error": "No coupon fits the budget."}
 
 
+def hit(coupon: list[str], outcomes: list[str]) -> bool:
+    """Whether a row of the coupon has every match right."""
+    return len(coupon) == len(outcomes) and all(o.upper() in signs.upper() for signs, o in zip(coupon, outcomes))
+
+
+def summary(coupons: list[dict]) -> dict:
+    """Played Tips coupons: staked, expected back and received so far."""
+    settled = [c for c in coupons if c["received"] is not None]
+    staked = sum(c["cost"] for c in settled)
+    expected = sum(c["ev"] for c in settled)
+    received = sum(c["received"] for c in settled)
+    r = lambda x: round(x, 2)
+    return {"coupons": len(coupons), "settled": len(settled), "staked": r(staked), "expected": r(expected),
+            "received": r(received), "profit": r(received - staked), "expected_profit": r(expected - staked)}
+
+
 # --------------------------------------------------------------- Pinnacle
 # Danske Spil's league names (as on the coupon) -> The Odds API sport key.
 # Extend when a coupon shows a league that isn't here.

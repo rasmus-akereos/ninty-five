@@ -233,6 +233,64 @@ def tips_pinnacle(req: TipsPinnacleIn) -> dict:
     return {**r, "credits": _credits()}
 
 
+class TipsPlayedIn(BaseModel):
+    game: str | None = None
+    name: str | None = None
+    matches: list[TipsMatch] = Field(max_length=30)
+    coupon: list[str] = Field(max_length=30)
+    rows: int = Field(gt=0)
+    cost: float = Field(gt=0)
+    chance: float = Field(ge=0, le=1)
+    ev: float = Field(ge=0)
+    settings: dict = {}
+
+
+@app.post("/api/tips/coupons")
+def tips_log(req: TipsPlayedIn) -> dict:
+    """Log a Tips coupon as played, with what it was worth when played."""
+    if len(req.coupon) != len(req.matches) or not all(req.coupon):
+        raise HTTPException(400, "One or more signs for every match")
+    return history.log_tips(req.model_dump(), pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"))
+
+
+@app.get("/api/tips/coupons")
+def tips_list() -> dict:
+    coupons = history.tips_coupons()
+    return {"coupons": coupons, "summary": tips.summary(coupons)}
+
+
+class TipsSettleIn(BaseModel):
+    outcomes: list[str] = Field(max_length=30)
+    received: float | None = Field(None, ge=0)
+
+
+@app.post("/api/tips/coupons/{coupon_id}/settle")
+def tips_settle(coupon_id: int, req: TipsSettleIn) -> dict:
+    """The results per match; a coupon with every match right needs the
+    amount Danske Spil paid."""
+    c = history.tips_coupon(coupon_id)
+    if c is None:
+        raise HTTPException(404, "No such coupon")
+    outcomes = [o.strip().upper() for o in req.outcomes]
+    if len(outcomes) != len(c["coupon"]) or any(o not in ("1", "X", "2") for o in outcomes):
+        raise HTTPException(400, "One result (1, X or 2) for every match")
+    won = tips.hit(c["coupon"], outcomes)
+    if won and not req.received:
+        raise HTTPException(400, "Every match right: enter the amount Danske Spil paid")
+    return history.settle_tips(coupon_id, outcomes, req.received if won else 0.0,
+                               pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"))
+
+
+@app.delete("/api/tips/coupons/{coupon_id}")
+def tips_delete(coupon_id: int) -> dict:
+    """Remove a coupon logged by mistake (open coupons only)."""
+    if history.tips_coupon(coupon_id) is None:
+        raise HTTPException(404, "No such coupon")
+    if not history.delete_open_tips(coupon_id):
+        raise HTTPException(409, "A settled coupon stays in the log")
+    return {"deleted": coupon_id}
+
+
 @app.get("/api/track-record")
 def track_record(competition: str | None = None) -> dict:
     """Model vs Danske Spil vs result on finished board matches."""

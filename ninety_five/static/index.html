@@ -122,6 +122,15 @@ table.tips .pick { width: 100%; font-weight: 700; padding: 6px 0; cursor: pointe
 table.tips .pick.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 table.tips .tinfo { font-size: 12px; color: var(--muted); margin-top: 4px; white-space: nowrap; }
 table.tips .tinfo b.up { color: var(--good); } table.tips .tinfo b.down { color: var(--bad); }
+@media (max-width: 600px) {
+  table.tips td, table.tips th { padding-left: 3px; padding-right: 3px; }
+  table.tips td.tm { min-width: 96px; max-width: 120px; }
+  table.tips td.tm input { font-size: 13px; padding: 4px 6px; }
+  table.tips td.tm .small { min-height: 30px; padding: 2px 8px; font-size: 11px; }
+  table.tips td.ts { min-width: 62px; }
+  table.tips td.ts input { font-size: 13px; min-height: 34px; }
+  table.tips .tinfo { white-space: normal; font-size: 11px; }
+}
 .tipsres { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); margin-top: 12px; }
 .tipscard { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; }
 .tipscard h3 { margin: 0 0 6px; font-size: 14px; }
@@ -340,6 +349,8 @@ a.bookmarklet { display: inline-block; padding: 3px 12px; border-radius: 999px; 
     <div id="tips-msg"></div>
     <div id="tips-matches"></div>
     <div id="tips-result"></div>
+    <h3 class="sub" style="margin-top:18px">Played coupons</h3>
+    <div id="tips-log"></div>
   </section>
   </div>
 
@@ -1668,7 +1679,7 @@ function tipsFill() {
     + `<button class="small" id="tips-use" style="margin-top:8px">Use as my coupon</button>` : "";
   const best = r.best_rows.map(b => `<tr><td class="cp" style="font-family:ui-monospace,monospace">${esc(b.row)}</td><td>${oneIn(b.chance)}</td><td>${num(b.ratio)}</td><td>${tipsKr(b.ev)}</td></tr>`).join("");
   $("tips-result").innerHTML = `<div class="tipsres">
-      ${tips.mine.every(x => x) ? card("My coupon", r.mine) : `<div class="tipscard"><h3>My coupon</h3><p class="muted">Click the signs you want (several in a match is a gardering) to see what your coupon is worth.</p></div>`}
+      ${tips.mine.every(x => x) ? card("My coupon", r.mine, r.mine && !r.mine.error ? `<button class="small" id="tips-played" style="margin-top:8px">Log as played</button>` : "") : `<div class="tipscard"><h3>My coupon</h3><p class="muted">Click the signs you want (several in a match is a gardering) to see what your coupon is worth.</p></div>`}
       ${card(`Suggestion within ${tipsKr(tipsSettings().budget || 0)}`, s, useBtn)}
       ${card("All favourites", r.favourites)}
       <div class="tipscard"><h3>Best single rows</h3><div class="scroll"><table><tr><th>Row</th><th>All right</th><th>p/q</th><th>Worth</th></tr>${best}</table></div></div>
@@ -1678,6 +1689,8 @@ function tipsFill() {
         ? ` A sole winner gets at least ${tipsKr(r.guarantee)}: that is added for the chance of being alone with the row.` : "")
       : `Without a pool, a row is worth payout share × stake × p/q` + (tipsSettings().guarantee ? " (enter the pool to count the guarantee)." : ".")}
       A coupon pays off on average when its p/q is above 1 / payout share (${num(need)}). Only the top prize (all right) is counted, and the tippers' picks are taken as independent between matches. The chances use Danske Spil's odds without their margin unless Pinnacle's price is shown; those have about 10% margin, so small differences can be noise.</p>`;
+  const pl = $("tips-played");
+  if (pl) pl.onclick = () => tipsLogPlayed(r.mine, pl);
   const u = $("tips-use");
   if (u) u.onclick = () => { tips.mine = [...s.coupon]; tipsSave(); renderTips(); };
 }
@@ -1706,6 +1719,57 @@ async function tipsPinnacle(fetch) {
   renderTips();
 }
 
+// Played coupons: logged with what they were worth when played, settled
+// with the results so the log shows how reality compares with the sums.
+async function tipsLogPlayed(c, btn) {
+  btn.disabled = true;
+  try {
+    await api("/api/tips/coupons", { method: "POST", body: JSON.stringify({
+      game: tips.game, name: tips.name, coupon: c.coupon, rows: c.rows, cost: c.cost, chance: c.chance, ev: c.ev,
+      settings: tipsSettings(),
+      matches: tips.matches.map(m => ({ home: m.home || "", away: m.away || "", league: m.league || null, odds: m.odds,
+        crowd: m.crowd, p: m.p, p_source: m.p_source })) }) });
+    btn.textContent = "Logged ✓";
+  } catch (e) { btn.disabled = false; btn.insertAdjacentHTML("afterend", `<div class="note">Not logged: ${esc(e.message)}</div>`); return; }
+  loadTipsLog();
+}
+async function loadTipsLog() {
+  let r;
+  try { r = await api("/api/tips/coupons"); } catch (e) { $("tips-log").innerHTML = `<div class="note">${esc(e.message)}</div>`; return; }
+  const s = r.summary;
+  if (!r.coupons.length) { $("tips-log").innerHTML = `<p class="muted">No coupons logged yet. Press “Log as played” under My coupon when you've played it.</p>`; return; }
+  const sign = x => `${x >= 0 ? "+" : ""}${tipsKr(x)}`;
+  const kpis = `<div class="kpis">
+      <div class="kpi"><span>Coupons (settled)</span><b>${s.coupons} (${s.settled})</b></div>
+      <div class="kpi"><span>Staked (settled)</span><b>${tipsKr(s.staked)}</b></div>
+      <div class="kpi"><span>Profit</span><b class="${s.profit >= 0 ? "pos" : "neg"}">${sign(s.profit)}</b></div>
+      <div class="kpi"><span>Expected profit</span><b>${sign(s.expected_profit)}</b></div></div>`;
+  const rows = r.coupons.map(c => {
+    const teams = c.matches.map((m, i) => `${i + 1}. ${m.home}${m.away ? " – " + m.away : ""}`).join("\n");
+    const res = c.status === "open"
+      ? `<span class="logbox"><input data-tres="${c.id}" placeholder="results, e.g. ${"1X2".repeat(3).slice(0, c.coupon.length)}" maxlength="${c.coupon.length}" autocomplete="off" aria-label="Results, one sign per match">
+         <input data-tpaid="${c.id}" inputmode="decimal" placeholder="paid kr" autocomplete="off" aria-label="Amount paid (kr)" style="max-width:90px">
+         <button class="small" data-tsettle="${c.id}">Save</button> <button class="small" data-tdel="${c.id}" title="Remove a coupon logged by mistake">Remove</button></span>`
+      : `<span class="${c.status === "won" ? "pos" : "neg"}">${c.status === "won" ? "Won " + tipsKr(c.received) : "Lost"}</span> <span class="muted">${esc((c.outcomes || []).join(""))}</span>`;
+    return `<tr><td>${esc(new Date(c.created_at).toLocaleDateString("da-DK"))}</td><td title="${esc(teams)}">${esc([c.game, c.name].filter(Boolean).join(" · "))}</td>
+      <td style="font-family:ui-monospace,monospace">${esc(c.coupon.join(" / "))}</td><td>${tipsKr(c.cost)}</td><td>${oneIn(c.chance)}</td><td>${tipsKr(c.ev)}</td><td>${res}</td></tr>`;
+  }).join("");
+  $("tips-log").innerHTML = kpis + `<div class="scroll"><table><tr><th>Played</th><th>Coupon</th><th>Signs</th><th>Cost</th><th>All right</th><th>Expected back</th><th>Result</th></tr>${rows}</table></div>
+    <p class="muted" style="font-size:12px">Results: one sign per match in order (1, X or 2). If every match was right, also enter what Danske Spil paid. Expected profit is what the sums said for the settled coupons; with rare wins the two only meet over many coupons.</p>`;
+  document.querySelectorAll("[data-tsettle]").forEach(b => b.onclick = async () => {
+    const id = b.dataset.tsettle;
+    const outcomes = [...(document.querySelector(`[data-tres="${id}"]`).value || "").toUpperCase().replace(/[^1X2]/g, "")];
+    const paid = tipsNum(document.querySelector(`[data-tpaid="${id}"]`).value);
+    try { await api(`/api/tips/coupons/${id}/settle`, { method: "POST", body: JSON.stringify({ outcomes, received: paid }) }); }
+    catch (e) { b.insertAdjacentHTML("afterend", `<div class="note">${esc(e.message)}</div>`); return; }
+    loadTipsLog();
+  });
+  document.querySelectorAll("[data-tdel]").forEach(b => b.onclick = async () => {
+    try { await api(`/api/tips/coupons/${b.dataset.tdel}`, { method: "DELETE" }); } catch (e) { return; }
+    loadTipsLog();
+  });
+}
+
 $("tips-pin").onclick = () => { $("tips-msg").innerHTML = ""; tipsPinnacle(true); };
 $("tips-add").onclick = () => {
   tips.matches.push({ home: "", away: "", league: null, odds: [null, null, null], crowd: [null, null, null], trend: null, p: null, p_source: null });
@@ -1729,7 +1793,7 @@ function showTab(name) {
   $("tab-us").hidden = name !== "us";
   $("tab-tips").hidden = name !== "tips";
   document.body.dataset.tab = name;
-  if (name === "tips") renderTips();
+  if (name === "tips") { renderTips(); loadTipsLog(); }
   if (name === "us") loadUs();
   store.set("tab", name);
   if (name === "stats") loadStats();

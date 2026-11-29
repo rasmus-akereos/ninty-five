@@ -115,6 +115,22 @@ CREATE TABLE IF NOT EXISTS us_games (  -- NFL / NBA games from The Odds API (us_
     away TEXT NOT NULL,
     last_seen TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tips_coupons (  -- Tips coupons played (tips.py)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    game TEXT,                     -- Tips 5 | Tips 13 | ...
+    name TEXT,                     -- the coupon's name on Danske Spil
+    matches TEXT NOT NULL,         -- JSON: home, away, league, odds, crowd, p, p_source
+    coupon TEXT NOT NULL,          -- JSON: signs per match, e.g. ["1", "X2"]
+    settings TEXT NOT NULL,        -- JSON: pool, payout, stake, guarantee
+    rows INTEGER NOT NULL,
+    cost REAL NOT NULL,
+    chance REAL NOT NULL,          -- chance of a row with every match right
+    ev REAL NOT NULL,              -- expected amount back when played
+    outcomes TEXT,                 -- JSON: the result per match, once settled
+    received REAL,                 -- what Danske Spil paid (0 when lost)
+    settled_at TEXT
+);
 CREATE TABLE IF NOT EXISTS odds_api_calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     at TEXT NOT NULL,
@@ -504,6 +520,47 @@ class HistoryStore:
             out.append({"match_key": e["match_key"], "competition": e["competition"], "market": e["market"],
                         "odds": e["odds"], "entered_at": e["entered_at"], "fetched_at": pick, "sharp": by_time[pick]})
         return out
+
+    # ------------------------------------------------------- Tips coupons
+    TIPS_JSON = ("matches", "coupon", "settings", "outcomes")
+
+    def _tips_row(self, r) -> dict:
+        d = dict(r)
+        for k in self.TIPS_JSON:
+            d[k] = json.loads(d[k]) if d[k] is not None else None
+        d["status"] = "open" if d["received"] is None else "won" if d["received"] > 0 else "lost"
+        return d
+
+    def log_tips(self, entry: dict, at: str) -> dict:
+        with self._conn() as c:
+            cur = c.execute(
+                """INSERT INTO tips_coupons (created_at, game, name, matches, coupon, settings, rows, cost, chance, ev)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (at, entry.get("game"), entry.get("name"), json.dumps(entry["matches"]), json.dumps(entry["coupon"]),
+                 json.dumps(entry.get("settings") or {}), entry["rows"], entry["cost"], entry["chance"], entry["ev"]))
+            new_id = cur.lastrowid
+        return self.tips_coupon(new_id)
+
+    def tips_coupon(self, coupon_id: int) -> dict | None:
+        with self._conn() as c:
+            r = c.execute("SELECT * FROM tips_coupons WHERE id = ?", (coupon_id,)).fetchone()
+        return self._tips_row(r) if r else None
+
+    def tips_coupons(self) -> list[dict]:
+        with self._conn() as c:
+            rows = c.execute("SELECT * FROM tips_coupons ORDER BY id DESC").fetchall()
+        return [self._tips_row(r) for r in rows]
+
+    def settle_tips(self, coupon_id: int, outcomes: list[str], received: float, at: str) -> dict:
+        with self._conn() as c:
+            c.execute("UPDATE tips_coupons SET outcomes = ?, received = ?, settled_at = ? WHERE id = ?",
+                      (json.dumps(outcomes), received, at, coupon_id))
+        return self.tips_coupon(coupon_id)
+
+    def delete_open_tips(self, coupon_id: int) -> bool:
+        """Remove a coupon logged by mistake; settled coupons stay."""
+        with self._conn() as c:
+            return c.execute("DELETE FROM tips_coupons WHERE id = ? AND received IS NULL", (coupon_id,)).rowcount == 1
 
     def log_odds_api(self, at: str, sport: str, cost: int, remaining: int | None) -> None:
         with self._conn() as c:

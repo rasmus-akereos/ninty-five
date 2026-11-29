@@ -553,3 +553,36 @@ def test_tips_pinnacle_uses_stored_board_prices_for_free(client, monkeypatch):
     assert p[0] > p[2] and abs(sum(p) - 1) < 1e-9 and r["matches"][0]["p_source"].startswith("Pinnacle")
     assert q == pytest.approx(p[::-1])  # teams the other way round: 1 and 2 swap
     assert r["cost"] == 0  # nothing left to fetch
+
+
+def _played(client):
+    body = {"game": "Tips 6", "name": "NBA", "matches": [{"home": "Knicks", "away": "Hawks"}, {"home": "Blazers", "away": "Pelicans"}],
+            "coupon": ["1", "X"], "rows": 1, "cost": 5, "chance": 0.01, "ev": 9.3,
+            "settings": {"pool": 7500, "payout": 0.5, "stake": 5, "guarantee": None}}
+    return client.post("/api/tips/coupons", json=body).json()
+
+
+def test_tips_coupon_logged_then_settled_from_the_results(client):
+    c = _played(client)
+    assert c["status"] == "open" and c["coupon"] == ["1", "X"]
+    lost = client.post(f"/api/tips/coupons/{c['id']}/settle", json={"outcomes": ["1", "1"]}).json()
+    assert lost["status"] == "lost" and lost["received"] == 0
+    won = client.post(f"/api/tips/coupons/{c['id']}/settle", json={"outcomes": ["1", "X"], "received": 3750}).json()
+    assert won["status"] == "won" and won["received"] == 3750
+    r = client.get("/api/tips/coupons").json()
+    assert r["summary"] == {"coupons": 1, "settled": 1, "staked": 5, "expected": 9.3, "received": 3750, "profit": 3745,
+                            "expected_profit": 4.3}
+
+
+def test_tips_a_hit_needs_the_amount_paid(client):
+    c = _played(client)
+    r = client.post(f"/api/tips/coupons/{c['id']}/settle", json={"outcomes": ["1", "X"]})
+    assert r.status_code == 400 and "amount" in r.json()["detail"]
+
+
+def test_tips_an_open_coupon_can_be_removed_a_settled_one_cannot(client):
+    a, b = _played(client), _played(client)
+    client.post(f"/api/tips/coupons/{b['id']}/settle", json={"outcomes": ["2", "1"]})
+    assert client.delete(f"/api/tips/coupons/{a['id']}").status_code == 200
+    assert client.delete(f"/api/tips/coupons/{b['id']}").status_code == 409
+    assert [c["id"] for c in client.get("/api/tips/coupons").json()["coupons"]] == [b["id"]]
