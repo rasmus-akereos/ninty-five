@@ -196,7 +196,7 @@ def analyse(matches: list[dict], cfg: dict, mine: list[str] | None = None, budge
         result["mine"] = evaluate(mine) if len(mine) == len(out) else {"error": "One choice per match."}
     result["best_rows"] = _best_rows(out, value, stake)
     if budget:
-        result["suggestion"] = _suggest(out, evaluate, budget, stake)
+        result["suggestion"] = _suggest(out, evaluate, budget, stake, [r["row"] for r in result["best_rows"]])
     return result
 
 
@@ -215,11 +215,14 @@ def _best_rows(out: list[dict], value, stake: float, n: int = 8) -> list[dict]:
     return sorted(rows, key=lambda r: -r["ev"])[:n]
 
 
-def _suggest(out: list[dict], evaluate, budget: float, stake: float) -> dict:
-    """The coupon with the highest expected profit within the budget. Each
-    match takes its best 1, 2 or 3 signs by p/q; the sizes are chosen over
-    all matches at once (by the value without a pool, which multiplies over
-    matches), then the candidates are valued exactly."""
+def _suggest(out: list[dict], evaluate, budget: float, stake: float, rows: list[str]) -> dict:
+    """The coupon with the highest expected profit within the budget.
+    Starting points: for every number of rows, the best 1, 2 or 3 signs per
+    match by p/q (sizes chosen over all matches at once by the value without
+    a pool, which multiplies over matches), and the best single rows. Each is
+    then improved one match at a time, trying every set of signs there and
+    valuing the coupon exactly (in a small pool a rare row can't win more
+    than the pool, so p/q alone overrates it)."""
     max_rows = int(budget // stake)
     if max_rows < 1:
         return {"error": f"The budget is less than one row ({stake:g} kr)."}
@@ -227,9 +230,9 @@ def _suggest(out: list[dict], evaluate, budget: float, stake: float) -> dict:
     for m in out:
         order = sorted(range(len(m["ratio"])), key=lambda j: -m["ratio"][j])
         nxt: dict[int, tuple[float, list[str]]] = {}
-        for rows, (score, picks) in states.items():
+        for n, (score, picks) in states.items():
             for size in range(1, len(order) + 1):
-                r = rows * size
+                r = n * size
                 if r > max_rows:
                     break
                 top = sorted(order[:size])
@@ -238,11 +241,27 @@ def _suggest(out: list[dict], evaluate, budget: float, stake: float) -> dict:
                 if r not in nxt or cand[0] > nxt[r][0]:
                     nxt[r] = cand
         states = nxt
+    starts = [picks for _, picks in states.values()] + [list(r) for r in rows]
+    key = lambda e: (e["profit"], -e["rows"])
     best = None
-    for rows, (_, picks) in states.items():
-        e = evaluate(picks)
-        if "error" not in e and (best is None or (e["profit"], -e["rows"]) > (best["profit"], -best["rows"])):
-            best = e
+    for picks in starts:
+        cur = evaluate(picks)
+        if "error" in cur:
+            continue
+        improved = True
+        while improved:
+            improved = False
+            for i, m in enumerate(out):
+                for size in range(1, len(m["signs"]) + 1):
+                    for signs in itertools.combinations(m["signs"], size):
+                        trial = cur["coupon"][:i] + ["".join(signs)] + cur["coupon"][i + 1:]
+                        if trial == cur["coupon"] or math.prod(len(t) for t in trial) > max_rows:
+                            continue
+                        e = evaluate(trial)
+                        if "error" not in e and key(e) > key(cur) + (1e-9, 0):
+                            cur, improved = e, True
+        if best is None or key(cur) > key(best):
+            best = cur
     return best or {"error": "No coupon fits the budget."}
 
 

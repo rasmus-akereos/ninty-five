@@ -276,3 +276,17 @@ def test_nba_coupon_with_a_draw_does_not_spend_a_credit_on_pinnacle(monkeypatch)
     r = tips.pinnacle(_History(), matches, fetch=True)
     assert r["cost"] == 0 and not r["matches"][0]
     assert any("overtime" in m for m in r["messages"])
+
+
+NBA = [{"home": h, "away": "", "odds": list(o), "crowd": list(c)} for h, o, c in zip(
+    ["Knicks", "Raptors", "Pistons", "Blazers", "Warriors", "Kings"],
+    [(1.52, 13.5, 2.9), (2.23, 13, 1.81), (1.65, 13, 2.53), (1.21, 16, 5.25), (1.80, 12.5, 2.24), (4.0, 14.5, 1.32)],
+    [(68, 7, 25), (35, 8, 57), (65, 6, 29), (88, 1, 11), (50, 9, 41), (22, 8, 70)])]
+
+
+def test_suggestion_is_valued_exactly_in_a_small_pool():
+    # A rare row can't win more than the whole pool, so the row with the
+    # highest p/q isn't the best: the suggestion must beat every single row.
+    a = tips.analyse(NBA, {**CFG, "pool": 7500}, budget=20)
+    assert a["suggestion"]["profit"] >= a["best_rows"][0]["profit"] - 1e-9
+    assert a["suggestion"]["cost"] <= 20
