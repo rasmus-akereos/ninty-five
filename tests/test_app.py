@@ -586,3 +586,26 @@ def test_tips_an_open_coupon_can_be_removed_a_settled_one_cannot(client):
     assert client.delete(f"/api/tips/coupons/{a['id']}").status_code == 200
     assert client.delete(f"/api/tips/coupons/{b['id']}").status_code == 409
     assert [c["id"] for c in client.get("/api/tips/coupons").json()["coupons"]] == [b["id"]]
+
+
+def test_tips_analyse_takes_the_payout_share_from_the_rules(client):
+    r = client.post("/api/tips/analyse", json={"matches": TIPS_M, "stake": 5, "pool": 8000}).json()
+    assert r["payout"] == pytest.approx(0.8) and r["rows_sold"] == 2000
+
+
+def test_tips_results_are_imported_and_summed_up(client):
+    from tests.test_tips_results import coupon
+    body = {"coupons": [coupon(), coupon(date="søn, 29 nov 2026, 00:25", pool="7.497,00", prizes=[(2, 7, "1.071,00")]),
+                        {"game": "Tips 5", "date": "nonsense", "matches": []}]}
+    r = client.post("/api/tips/results", json=body).json()
+    assert r == {"added": 2, "skipped": 1, "total": 2}
+    assert client.post("/api/tips/results", json=body).json()["added"] == 0
+    s = client.get("/api/tips/results").json()
+    t = s["types"][0]
+    assert (t["name"], t["game"], t["coupons"], t["pool_guarantee"]) == ("Nattens kampe", "Tips 5", 2, 7500)
+    assert s["coupons"] == 2 and s["calibration"]["crowd"]
+
+
+def test_tips_analyse_with_rows_sold(client):
+    r = client.post("/api/tips/analyse", json={"matches": TIPS_M, "stake": 5, "pool": 7500, "rows_sold": 1000}).json()
+    assert r["rows_sold"] == 1000 and r["pool"] == 7500

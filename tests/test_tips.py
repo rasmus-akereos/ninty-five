@@ -290,3 +290,28 @@ def test_suggestion_is_valued_exactly_in_a_small_pool():
     a = tips.analyse(NBA, {**CFG, "pool": 7500}, budget=20)
     assert a["suggestion"]["profit"] >= a["best_rows"][0]["profit"] - 1e-9
     assert a["suggestion"]["cost"] <= 20
+
+
+@pytest.mark.parametrize("n,share", [(2, 0.9), (3, 0.9), (5, 0.8), (6, 0.8), (7, 0.8), (8, 0.75 * 0.75),
+                                     (12, 0.75 * 0.40), (13, 0.75 * 0.45), (19, 0.75 * 0.45), (20, 0.75 * 0.50)])
+def test_payout_share_follows_danske_spils_rules(n, share):
+    # Spilleregler for Tips §22: the return share, times the top prize group's share.
+    assert tips.payout_share(n) == pytest.approx(share)
+
+
+def test_without_a_payout_share_the_rules_decide_it():
+    cfg = {k: v for k, v in CFG.items() if k != "payout"}
+    a = tips.analyse(M, cfg, mine=["1", "2", "1", "2", "2"])
+    assert a["payout"] == pytest.approx(0.8)  # Tips 5
+
+
+def test_rows_sold_from_history_with_a_guaranteed_pool():
+    # 1,000 rows sold at 5 kr: 80% is 4,000 kr, so the guaranteed 7,500 kr is the pool.
+    a = tips.analyse(M, {"stake": 5, "pool": 7500, "rows_sold": 1000}, mine=["1", "2", "1", "2", "2"])
+    assert a["rows_sold"] == 1000 and a["pool"] == 7500
+    # 4,000 rows: 80% of 20,000 kr is 16,000 kr, more than the guarantee.
+    b = tips.analyse(M, {"stake": 5, "pool": 7500, "rows_sold": 4000})
+    assert b["pool"] == pytest.approx(16000)
+    # Without a guarantee the pool is the payout share of the stakes.
+    c = tips.analyse(M, {"stake": 5, "rows_sold": 1000})
+    assert c["pool"] == pytest.approx(4000)

@@ -15,6 +15,10 @@ Spil's own odds without their margin) and q is the share of all rows sold
 that are this row ("Andre tippere %", multiplied over the matches). A sign
 the crowd underrates (p/q above 1) makes every row with it worth more.
 
+The payout share is the share of all stakes that the rows with every match
+right share: by Danske Spil's rules 80% on Tips 4-7, less on bigger coupons
+where lower prize groups take part (payout_share).
+
 With the pool and the payout share known, the number of rows sold follows
 (pool / (payout share x stake)) and a row's value is worked out properly:
 the expected share of the pool when the number of others with the row is
@@ -131,16 +135,38 @@ def _probabilities(m: dict) -> tuple[list[float] | None, str | None]:
     return None, None
 
 
+# Danske Spil's spilleregler for Tips (valid from 2026-11-27), §22: the share
+# of the stakes paid back, and the top prize group's share of that, by the
+# number of matches on the coupon.
+_RETURN = [(3, 0.90, 1.0), (7, 0.80, 1.0), (11, 0.75, 0.75), (12, 0.75, 0.40), (19, 0.75, 0.45), (25, 0.75, 0.50)]
+
+
+def payout_share(n_matches: int) -> float:
+    """The share of all stakes that goes to the rows with every match right:
+    90% on Tips 2-3, 80% on Tips 4-7 (one prize group), and on Tips 8 and up
+    75% of which the top group gets 75%, 40%, 45% or 50%."""
+    for upto, back, top in _RETURN:
+        if n_matches <= upto:
+            return back * top
+    return _RETURN[-1][1] * _RETURN[-1][2]
+
+
 def analyse(matches: list[dict], cfg: dict, mine: list[str] | None = None, budget: float | None = None) -> dict:
     """Per sign: p, the other tippers' share q and p/q; the value of the
     coupon `mine` (one string of signs per match, e.g. ["1", "X2", "1X2"]);
     the best single rows; and with a budget (kr) the best coupon of sikre,
     halv- and helgarderinger within it."""
-    payout = float(cfg.get("payout") or 0.5)
+    payout = float(cfg.get("payout") or payout_share(len(matches)))
     stake = float(cfg.get("stake") or 5)
     pool = float(cfg["pool"]) if cfg.get("pool") else None
     guarantee = float(cfg.get("guarantee") or 0)
-    rows_sold = round(pool / (payout * stake)) if pool else None
+    if cfg.get("rows_sold"):
+        # Rows sold estimated from past results (tips_results.py): the pool is
+        # the payout share of their stakes, or the guaranteed pool if that is more.
+        rows_sold = int(cfg["rows_sold"])
+        pool = max(pool or 0.0, payout * rows_sold * stake)
+    else:
+        rows_sold = round(pool / (payout * stake)) if pool else None
     out, problems = [], []
     for i, m in enumerate(matches, 1):
         p, source = _probabilities(m)

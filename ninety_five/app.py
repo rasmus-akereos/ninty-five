@@ -12,7 +12,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import fixtures, implied, import_odds, scheduler, service, sharp_odds, stats, tips, track, tuning, uefa, us_sports, validate
+from . import (fixtures, implied, import_odds, scheduler, service, sharp_odds, stats, tips, tips_results, track, tuning,
+               uefa, us_sports, validate)
 from .model import COMBO_SEP, DixonColes, combo_probability, markets, overlap
 from .history import HistoryStore
 from .store import BetStore, DuplicateBet
@@ -204,19 +205,42 @@ class TipsMatch(BaseModel):
 
 class TipsAnalyseIn(BaseModel):
     matches: list[TipsMatch] = Field(max_length=30)
-    payout: float = Field(0.5, gt=0, le=1)
+    payout: float | None = Field(None, gt=0, le=1)
     stake: float = Field(5, gt=0)
     pool: float | None = Field(None, ge=0)
     guarantee: float | None = Field(None, ge=0)
+    rows_sold: int | None = Field(None, gt=0, le=10_000_000)
     budget: float | None = Field(None, ge=0, le=100_000)
     mine: list[str] | None = None
+
+
+class TipsResultsIn(BaseModel):
+    coupons: list[dict] = Field(max_length=5000)
+
+
+@app.post("/api/tips/results")
+def tips_results_import(req: TipsResultsIn) -> dict:
+    """Finished coupons from Danske Spil's results page (the results bookmark)."""
+    rows = [tips_results.normalise(c) if isinstance(c, dict) else None for c in req.coupons]
+    good = [r for r in rows if r]
+    added = history.save_tips_results(good, pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"))
+    return {"added": added, "skipped": len(rows) - len(good), "total": len(history.tips_results())}
+
+
+@app.get("/api/tips/results")
+def tips_results_summary() -> dict:
+    """Per kind of coupon: rows sold, guarantees and how much it paid back;
+    and how often signs came in against the tippers' share and the trend."""
+    rs = history.tips_results()
+    return {"coupons": len(rs), "first": rs[-1]["closes"] if rs else None, "last": rs[0]["closes"] if rs else None,
+            "types": tips_results.summary(rs), "calibration": tips_results.calibration(rs)}
 
 
 @app.post("/api/tips/analyse")
 def tips_analyse(req: TipsAnalyseIn) -> dict:
     """A Tips coupon's signs judged against the other tippers (tips.py)."""
     return tips.analyse([m.model_dump() for m in req.matches], {"payout": req.payout, "stake": req.stake, "pool": req.pool,
-                                                           "guarantee": req.guarantee},
+                                                           "guarantee": req.guarantee, "rows_sold": req.rows_sold},
                         mine=req.mine, budget=req.budget)
 
 

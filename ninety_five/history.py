@@ -131,6 +131,17 @@ CREATE TABLE IF NOT EXISTS tips_coupons (  -- Tips coupons played (tips.py)
     received REAL,                 -- what Danske Spil paid (0 when lost)
     settled_at TEXT
 );
+CREATE TABLE IF NOT EXISTS tips_results (  -- finished Tips coupons from Danske Spil's results page (tips_results.py)
+    key TEXT PRIMARY KEY,          -- <game>|<name>|<closes>
+    name TEXT NOT NULL,
+    game TEXT NOT NULL,
+    closes TEXT NOT NULL,          -- when the coupon closed, Danish time
+    n INTEGER NOT NULL,            -- matches on the coupon
+    pool REAL,                     -- the pool paid out
+    prizes TEXT NOT NULL,          -- JSON: [right, rows, prize] per prize group
+    matches TEXT NOT NULL,         -- JSON: home, away, signs, crowd, trend, win (index, -1 none)
+    imported_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS odds_api_calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     at TEXT NOT NULL,
@@ -561,6 +572,22 @@ class HistoryStore:
         """Remove a coupon logged by mistake; settled coupons stay."""
         with self._conn() as c:
             return c.execute("DELETE FROM tips_coupons WHERE id = ? AND received IS NULL", (coupon_id,)).rowcount == 1
+
+    def save_tips_results(self, results: list[dict], at: str) -> int:
+        """Store finished coupons; ones already stored are kept. Returns how many were new."""
+        with self._conn() as c:
+            before = c.execute("SELECT COUNT(*) FROM tips_results").fetchone()[0]
+            c.executemany(
+                """INSERT OR IGNORE INTO tips_results (key, name, game, closes, n, pool, prizes, matches, imported_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                [(r["key"], r["name"], r["game"], r["closes"], r["n"], r["pool"], json.dumps(r["prizes"]),
+                  json.dumps(r["matches"]), at) for r in results])
+            return c.execute("SELECT COUNT(*) FROM tips_results").fetchone()[0] - before
+
+    def tips_results(self) -> list[dict]:
+        with self._conn() as c:
+            rows = c.execute("SELECT * FROM tips_results ORDER BY closes DESC").fetchall()
+        return [{**dict(r), "prizes": json.loads(r["prizes"]), "matches": json.loads(r["matches"])} for r in rows]
 
     def log_odds_api(self, at: str, sport: str, cost: int, remaining: int | None) -> None:
         with self._conn() as c:
