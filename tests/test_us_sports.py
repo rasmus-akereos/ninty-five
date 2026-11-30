@@ -112,3 +112,9 @@ def test_us_games_lists_upcoming_and_recent_games_soonest_first(tmp_path):
     assert [g["key"] for g in h.us_games("NFL", NOW)] == ["us:b", "us:a"]
     assert h.us_game("us:d")["sport"] == "NBA"
     assert h.competitions()["us:d"] == "NBA"
+
+
+def test_fair_leaves_out_a_market_that_is_no_real_price():
+    # Both sides at 1.01 (an empty exchange market): no fair probability from it.
+    out = us_sports.fair({"ML 1": 1.01, "ML 2": 1.01, "Over 220.5": 1.91, "Under 220.5": 1.91})
+    assert "ML 1" not in out and out["Over 220.5"] == pytest.approx(0.5)

@@ -105,7 +105,12 @@ def devig_power(odds: list[float]) -> list[float]:
     q = np.array([1 / o for o in odds])
     if q.sum() <= 1:  # no margin (or a mistyped price): just normalise
         return list(q / q.sum())
-    k = brentq(lambda k: np.sum(q**k) - 1, 1.0, 50.0)
+    if (q >= 1).any():  # a price of 1.00 or less: no margin to take out
+        return list(q / q.sum())
+    hi = 50.0
+    while np.sum(q**hi) > 1:  # prices close to 1.0 need a bigger exponent
+        hi *= 2
+    k = brentq(lambda k: np.sum(q**k) - 1, 1.0, hi)
     return list(q**k)
 
 

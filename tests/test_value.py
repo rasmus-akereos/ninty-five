@@ -101,3 +101,9 @@ def test_match_limit_caps_stake_to_room_left():
     assert some.stake == 5 and some.capped
     full = _sel(probs, ODDS, already=50, **s)["1"]
     assert full.stake == 0 and full.capped and full.recommended
+
+
+def test_devig_power_copes_with_a_huge_margin():
+    # An empty exchange market (1.01 both sides) once crashed the root search.
+    p = devig_power([1.01, 1.01])
+    assert p == pytest.approx([0.5, 0.5])

@@ -92,6 +92,10 @@ def fair(prices: dict[str, float]) -> dict[str, float]:
     for m, o in prices.items():
         other = pair_of(m)
         if other in prices and m not in out:
+            # A two-way market with more than 25% margin is no real price (an
+            # empty exchange market shows 1.01 on both sides): left out.
+            if 1 / o + 1 / prices[other] > 1.25:
+                continue
             out[m], out[other] = devig_power([o, prices[other]])
     return out
 
