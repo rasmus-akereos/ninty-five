@@ -174,12 +174,12 @@ def test_coupon_value_without_a_pool_is_payout_times_p_over_q():
 def test_a_small_pool_pays_a_rare_row_close_to_the_whole_pool():
     # 7,500 kr at 50% payout: 3,000 rows sold. A row nobody else has wins
     # nearly all of it, not payout x stake x p/q (which would be far more).
-    a = tips.analyse([{"home": "A", "away": "B", "odds": [2, 4, 4], "crowd": [99.999, 0.0005, 0.0005]}],
-                     {**CFG, "pool": 7500}, mine=["X"])
-    p = a["matches"][0]["p"][1]
+    m = [{"home": "A", "away": "B", "odds": [2, 4, 4], "crowd": [100, 0, 0]}] * 3
+    a = tips.analyse(m, {**CFG, "pool": 7500}, mine=["X"] * 3)
+    p = a["matches"][0]["p"][1] ** 3
     assert a["rows_sold"] == 3000
     assert a["mine"]["ev"] == pytest.approx(7500 * p, rel=0.02)
-    assert a["mine"]["ev"] < 0.5 * 5 * p / 0.000005
+    assert a["mine"]["ev"] < 0.5 * 5 * p / (0.5 / 101) ** 3
 
 
 def test_suggestion_keeps_to_the_budget_and_takes_the_best_signs():
@@ -256,15 +256,15 @@ def test_pinnacle_fetch_costs_one_credit_per_league_once_an_hour(monkeypatch):
 
 
 def test_a_guarantee_for_a_sole_winner_adds_to_rare_rows():
-    m = [{"home": "A", "away": "B", "odds": [2, 4, 4], "crowd": [99.999, 0.0005, 0.0005]}]
-    base = tips.analyse(m, {**CFG, "pool": 7500}, mine=["X"])["mine"]["ev"]
-    g = tips.analyse(m, {**CFG, "pool": 7500, "guarantee": 50000}, mine=["X"])
-    p = g["matches"][0]["p"][1]
-    lam = 3000 * 0.000005
+    m = [{"home": "A", "away": "B", "odds": [2, 4, 4], "crowd": [100, 0, 0]}] * 3
+    base = tips.analyse(m, {**CFG, "pool": 7500}, mine=["X"] * 3)["mine"]["ev"]
+    g = tips.analyse(m, {**CFG, "pool": 7500, "guarantee": 50000}, mine=["X"] * 3)
+    p = g["matches"][0]["p"][1] ** 3
+    lam = 3000 * (0.5 / 101) ** 3
     assert g["mine"]["ev"] == pytest.approx(base + p * math.exp(-lam) * (50000 - 7500))
     # a common row is nearly never alone: the guarantee hardly changes it
-    common = tips.analyse(m, {**CFG, "pool": 7500, "guarantee": 50000}, mine=["1"])["mine"]["ev"]
-    assert common == pytest.approx(tips.analyse(m, {**CFG, "pool": 7500}, mine=["1"])["mine"]["ev"])
+    common = tips.analyse(m, {**CFG, "pool": 7500, "guarantee": 50000}, mine=["1"] * 3)["mine"]["ev"]
+    assert common == pytest.approx(tips.analyse(m, {**CFG, "pool": 7500}, mine=["1"] * 3)["mine"]["ev"])
 
 
 def test_nba_coupon_with_a_draw_does_not_spend_a_credit_on_pinnacle(monkeypatch):
@@ -315,3 +315,17 @@ def test_rows_sold_from_history_with_a_guaranteed_pool():
     # Without a guarantee the pool is the payout share of the stakes.
     c = tips.analyse(M, {"stake": 5, "rows_sold": 1000})
     assert c["pool"] == pytest.approx(4000)
+
+
+def test_a_sign_shown_as_0_percent_counts_as_half_a_percent():
+    # Shown as 0% means under 0.5% of the rows, not one in a million.
+    a = tips.analyse([{**M[0], "crowd": [0, 0, 100]}] + M[1:], CFG)
+    q = a["matches"][0]["q"]
+    assert q[0] == pytest.approx(0.5 / 101) and q[2] == pytest.approx(100 / 101)
+    assert a["matches"][0]["ratio"][0] < 300
+
+
+def test_shares_from_only_a_few_rows_are_flagged():
+    early = [{**m, "crowd": [0, 0, 100]} for m in M[:3]] + M[3:]
+    assert "few" in tips.analyse(early, CFG)["warning"]
+    assert tips.analyse(M, CFG).get("warning") is None

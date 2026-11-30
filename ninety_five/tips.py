@@ -178,12 +178,18 @@ def analyse(matches: list[dict], cfg: dict, mine: list[str] | None = None, budge
             problems.append(f"No 'Andre tippere' % for {label}.")
         elif p is not None and len(crowd) != len(p):
             problems.append(f"{label} has {len(p)} prices but {len(crowd)} percentages.")
-        q = [max(c, 1e-6) / sum(crowd) for c in crowd] if crowd and sum(crowd) > 0 else None
+        # A sign shown as 0% has under 0.5% of the rows, not none (as in tips_results).
+        floored = [max(c, 0.5) for c in crowd] if crowd and sum(crowd) > 0 else None
+        q = [c / sum(floored) for c in floored] if floored else None
         ratio = [a / b for a, b in zip(p, q)] if p and q and len(p) == len(q) else None
         out.append({**m, "p": p, "p_source": source, "q": q, "ratio": ratio,
                     "signs": SIGNS.get(len(p or crowd or []), "1X2")})
     result = {"matches": out, "rows_sold": rows_sold, "payout": payout, "stake": stake, "pool": pool,
               "guarantee": guarantee if pool else 0}
+    # One sign at 100% in several matches: only a few rows have been played so far.
+    if sum(1 for m in matches if m.get("crowd") and sum(m["crowd"]) > 0 and max(m["crowd"]) / sum(m["crowd"]) >= 0.99) >= 2:
+        result["warning"] = ("The other tippers' shares come from only a few rows so far (several signs at 0% "
+                             "and 100%), so p/q and the values mean little. Import the coupon again closer to closing.")
     if problems:
         return {**result, "error": " ".join(problems) +
                 " Switch on 'Andre tippere %' on the coupon before importing, or type the numbers in."}

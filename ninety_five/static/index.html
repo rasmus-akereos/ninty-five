@@ -1806,7 +1806,7 @@ function tipsFill() {
   const useBtn = s && !s.error ? (s.profit < 0 ? `<p class="muted" style="margin:6px 0 0">No coupon within the budget pays off on average when the pool pays back ${Math.round(back * 100)}% of the stakes: this one loses least.</p>` : "")
     + `<button class="small" id="tips-use" style="margin-top:8px">Use as my coupon</button>` : "";
   const best = r.best_rows.map(b => `<tr><td class="cp" style="font-family:ui-monospace,monospace">${esc(b.row)}</td><td>${oneIn(b.chance)}</td><td>${num(b.ratio)}</td><td>${tipsKr(b.ev)}</td></tr>`).join("");
-  $("tips-result").innerHTML = `<div class="tipsres">
+  $("tips-result").innerHTML = (r.warning ? `<div class="note">${esc(r.warning)}</div>` : "") + `<div class="tipsres">
       ${tips.mine.every(x => x) ? card("My coupon", r.mine, r.mine && !r.mine.error ? `<button class="small" id="tips-played" style="margin-top:8px">Log as played</button>` : "") : `<div class="tipscard"><h3>My coupon</h3><p class="muted">Click the signs you want (several in a match is a gardering) to see what your coupon is worth.</p></div>`}
       ${card(`Suggestion within ${tipsKr(tipsSettings().budget || 0)}`, s, useBtn)}
       ${card("All favourites", r.favourites)}
