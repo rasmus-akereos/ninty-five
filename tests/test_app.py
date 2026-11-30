@@ -598,7 +598,7 @@ def test_tips_results_are_imported_and_summed_up(client):
     body = {"coupons": [coupon(), coupon(date="søn, 29 nov 2026, 00:25", pool="7.497,00", prizes=[(2, 7, "1.071,00")]),
                         {"game": "Tips 5", "date": "nonsense", "matches": []}]}
     r = client.post("/api/tips/results", json=body).json()
-    assert r == {"added": 2, "skipped": 1, "total": 2}
+    assert r == {"added": 2, "skipped": 1, "total": 2, "settled": 0}
     assert client.post("/api/tips/results", json=body).json()["added"] == 0
     s = client.get("/api/tips/results").json()
     t = s["types"][0]
@@ -609,3 +609,14 @@ def test_tips_results_are_imported_and_summed_up(client):
 def test_tips_analyse_with_rows_sold(client):
     r = client.post("/api/tips/analyse", json={"matches": TIPS_M, "stake": 5, "pool": 7500, "rows_sold": 1000}).json()
     assert r["rows_sold"] == 1000 and r["pool"] == 7500
+
+
+def test_importing_results_settles_played_coupons(client):
+    from tests.test_tips_results import coupon
+    played = {"game": "Tips 5", "name": "Nattens kampe", "coupon": ["X", "1"], "rows": 1, "cost": 5, "chance": 0.1,
+              "ev": 4, "settings": {}, "matches": [{"home": "A", "away": "B"}, {"home": "C", "away": "D"}]}
+    cid = client.post("/api/tips/coupons", json=played).json()["id"]
+    r = client.post("/api/tips/results", json={"coupons": [coupon(prizes=[(2, 13, "602,00")])]}).json()
+    assert r["settled"] == 1
+    c = client.get("/api/tips/coupons").json()["coupons"][0]
+    assert c["id"] == cid and c["outcomes"] == ["X", "1"] and c["received"] == 602 and c["status"] == "won"

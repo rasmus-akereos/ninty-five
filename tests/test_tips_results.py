@@ -120,3 +120,35 @@ def test_rows_sold_are_not_estimated_for_tips_13():
     s = tr.summary([tr.normalise(coupon(game="Tips 13", name="Lørdagstips", prizes=[(13, 2, "1.000,00")],
                                         matches=m[:13]))])[0]
     assert s["rows_sold"] is None
+
+
+def logged(coupon_signs, game="Tips 5", name="Nattens kampe", teams=(("A", "B"), ("C", "D")), id=1):
+    return {"id": id, "game": game, "name": name, "coupon": coupon_signs, "received": None,
+            "matches": [{"home": h, "away": a} for h, a in teams]}
+
+
+def test_a_played_coupon_is_settled_from_the_results():
+    r = tr.normalise(coupon(prizes=[(2, 13, "602,00")]))  # results X, 1
+    assert tr.settlements([r], [logged(["X2", "1"])]) == [(1, ["X", "1"], 602.0)]
+    assert tr.settlements([r], [logged(["1", "1"])]) == [(1, ["X", "1"], 0.0)]
+
+
+def test_every_prize_group_a_coupon_reaches_is_paid():
+    # Tips 8 style: 2 right pays 100, 1 right pays 10; rows X1 (2 right) and 21 (1 right) and X2 (1 right).
+    r = tr.normalise(coupon(prizes=[(2, 1, "100,00"), (1, 50, "10,00")]))
+    assert tr.settlements([r], [logged(["X2", "12"])]) == [(1, ["X", "1"], 100.0 + 10 + 10)]
+
+
+def test_only_the_same_coupon_settles_it():
+    r = tr.normalise(coupon())
+    assert tr.settlements([r], [logged(["X", "1"], teams=(("A", "B"), ("E", "F")))]) == []
+    assert tr.settlements([r], [logged(["X", "1"], game="Tips 6")]) == []
+    assert tr.settlements([r], [{**logged(["X", "1"]), "received": 0.0}]) == []
+    # Names match without regard to case and spaces.
+    assert tr.settlements([r], [logged(["X", "1"], teams=(("a ", "B"), ("C", " d")))])[0][1] == ["X", "1"]
+
+
+def test_a_match_without_a_result_waits():
+    m = coupon()["matches"]
+    m[1] = {**m[1], "win": -1}
+    assert tr.settlements([tr.normalise(coupon(matches=m))], [logged(["X", "1"])]) == []

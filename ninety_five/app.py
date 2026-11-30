@@ -223,8 +223,14 @@ def tips_results_import(req: TipsResultsIn) -> dict:
     """Finished coupons from Danske Spil's results page (the results bookmark)."""
     rows = [tips_results.normalise(c) if isinstance(c, dict) else None for c in req.coupons]
     good = [r for r in rows if r]
-    added = history.save_tips_results(good, pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"))
-    return {"added": added, "skipped": len(rows) - len(good), "total": len(history.tips_results())}
+    now = pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds")
+    added = history.save_tips_results(good, now)
+    # Played coupons these results decide are settled with them.
+    settled = tips_results.settlements(history.tips_results(), history.tips_coupons())
+    for coupon_id, outcomes, paid in settled:
+        history.settle_tips(coupon_id, outcomes, paid, now)
+    return {"added": added, "skipped": len(rows) - len(good), "total": len(history.tips_results()),
+            "settled": len(settled)}
 
 
 @app.get("/api/tips/results")

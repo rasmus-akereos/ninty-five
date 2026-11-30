@@ -24,6 +24,7 @@ which opens every coupon on the results page and sends what it read here.
 
 from __future__ import annotations
 
+import itertools
 import math
 import re
 from collections import Counter, defaultdict
@@ -175,4 +176,39 @@ def calibration(results: list[dict]) -> dict:
                     b[2] += i == m["win"]
         out[field] = [{"band": f"{k * 10}-{k * 10 + 10}%", "signs": n, "said": s / n, "came": w / n}
                       for k, (n, s, w) in sorted(bands.items())]
+    return out
+
+
+def _norm(s: str | None) -> str:
+    return " ".join((s or "").lower().split())
+
+
+def _same_coupon(r: dict, c: dict) -> bool:
+    if _norm(r["game"]) != _norm(c.get("game")) or _norm(r["name"]) != _norm(c.get("name")):
+        return False
+    ms = c.get("matches") or []
+    return len(ms) == len(r["matches"]) and all(
+        _norm(a["home"]) == _norm(b.get("home")) and _norm(a["away"]) == _norm(b.get("away"))
+        for a, b in zip(r["matches"], ms))
+
+
+def settlements(results: list[dict], coupons: list[dict]) -> list[tuple[int, list[str], float]]:
+    """Played coupons (open ones) that the results settle: (coupon id, the
+    sign that came in per match, what Danske Spil paid). The payout is each
+    row's prize group (rows with every match right, and on bigger coupons one
+    or two wrong) at the prize per row on the results page. A coupon waits
+    while a match on it has no result."""
+    out = []
+    for c in coupons:
+        if c.get("received") is not None:
+            continue
+        r = next((r for r in results if _same_coupon(r, c)), None)
+        if r is None or any(m["win"] < 0 or m["win"] >= len(m["signs"]) for m in r["matches"]):
+            continue
+        outcomes = [m["signs"][m["win"]] for m in r["matches"]]
+        prize = {p[0]: p[2] for p in r["prizes"]}
+        paid = 0.0
+        for row in itertools.product(*[list(s.upper()) for s in c["coupon"]]):
+            paid += prize.get(sum(a == b for a, b in zip(row, outcomes)), 0.0)
+        out.append((c["id"], outcomes, round(paid, 2)))
     return out

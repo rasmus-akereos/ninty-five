@@ -353,7 +353,7 @@ a.bookmarklet { display: inline-block; padding: 3px 12px; border-radius: 999px; 
     <h3 class="sub" style="margin-top:18px">Played coupons</h3>
     <div id="tips-log"></div>
     <h3 class="sub" style="margin-top:18px">Kinds of coupon, from past results</h3>
-    <p class="muted" style="font-size:13px">Drag <a id="bookmarklet-results" class="bookmarklet" href="#">→ ninety-five results</a> to your bookmarks bar. On <a href="https://danskespil.dk/tips/resultater" target="_blank" rel="noopener">danskespil.dk/tips/resultater</a>, pick the dates (at most 3 months), press Opdatér, then click it: it opens every coupon on the page (Måljagt left out) and sends the results here. Coupons already stored are kept.</p>
+    <p class="muted" style="font-size:13px">Drag <a id="bookmarklet-results" class="bookmarklet" href="#">→ ninety-five results</a> to your bookmarks bar. On <a href="https://danskespil.dk/tips/resultater" target="_blank" rel="noopener">danskespil.dk/tips/resultater</a>, pick the dates (about two weeks at a time: Danske Spil shows nothing for longer periods, though it says 3 months), press Opdatér, then click it: it opens every coupon on the page (Måljagt left out) and sends the results here. Coupons already stored are kept, and played coupons the results decide are settled with them (each row paid at its prize group).</p>
     <div id="tips-types"></div>
   </section>
   </div>
@@ -1017,7 +1017,9 @@ window.addEventListener("message", async e => {
   try {
     const r = await api("/api/tips/results", { method: "POST", body: JSON.stringify({ coupons }) });
     answer = { added: r.added, total: r.total };
-    $("tips-msg").innerHTML = `<div class="note">${esc(`Read ${coupons.length} results from Danske Spil: ${r.added} new` + (r.skipped ? `, ${r.skipped} not readable` : "") + `. ${r.total} stored.`)}</div>`;
+    $("tips-msg").innerHTML = `<div class="note">${esc(`Read ${coupons.length} results from Danske Spil: ${r.added} new` + (r.skipped ? `, ${r.skipped} not readable` : "") + `. ${r.total} stored.` +
+      (r.settled ? ` Settled ${r.settled} played coupon${r.settled > 1 ? "s" : ""} with them.` : ""))}</div>`;
+    if (r.settled) loadTipsLog();
   } catch (err) {
     answer = { error: err.message };
     $("tips-msg").innerHTML = `<div class="note">${esc(`Couldn't store the results: ${err.message}`)}</div>`;
