@@ -319,6 +319,16 @@ def _suggest(out: list[dict], evaluate, budget: float, stake: float, rows: list[
     return best or {"error": "No coupon fits the budget."}
 
 
+def kickoffs(matches: list[dict], board: list[dict]) -> list[str | None]:
+    """Each coupon match's kick-off from the app's fixture list (the big
+    leagues only), or None when the teams aren't on it."""
+    out = []
+    for m in matches:
+        f = find_match(m.get("home") or "", m.get("away") or "", board) if m.get("away") else None
+        out.append(f["kickoff"] if f else None)
+    return out
+
+
 MAX_LEFT = 3  # matches still to play that a hedge is worked out for
 
 

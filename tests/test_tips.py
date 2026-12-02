@@ -412,3 +412,11 @@ def test_a_hedge_can_just_win_back_the_stake():
     assert h["staked"] < full["staked"] and h["hedged_ev"] > full["hedged_ev"]
     # More back than a full lock can give is a full lock.
     assert tips.hedge(c, ["1", None], back=10**6)["staked"] == pytest.approx(full["staked"])
+
+
+def test_start_times_come_from_the_fixture_list():
+    board = [{"home": "Newcastle United", "away": "Manchester United", "kickoff": "2026-12-02T20:15:00+00:00"},
+             {"home": "Liverpool", "away": "Sunderland", "kickoff": "2026-12-02T19:30:00+00:00"}]
+    ms = [{"home": "Liverpool", "away": "Sunderland"}, {"home": "Newcastle", "away": "Manchester United"},
+          {"home": "Kashiwa Reysol", "away": "Cong An Nhan Dan"}]
+    assert tips.kickoffs(ms, board) == ["2026-12-02T19:30:00+00:00", "2026-12-02T20:15:00+00:00", None]

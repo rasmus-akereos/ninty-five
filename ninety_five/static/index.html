@@ -1870,6 +1870,7 @@ function tipsHedgeBox(c, box) {
   const signs = m => (m.odds || m.crowd || [0, 0, 0]).length === 2 ? "12" : "1X2";
   box.innerHTML = `<p class="muted" style="font-size:12px;margin:4px 0">Enter the result of each finished match and leave the rest at “to play”. The odds are the coupon's; type today's if they have moved.</p>
     <div class="scroll"><table>${c.matches.map((m, i) => `<tr><td>${i + 1}. ${esc(m.home)}${m.away ? " – " + esc(m.away) : ""}</td>
+      <td class="muted" data-hko="${i}"></td>
       <td style="font-family:ui-monospace,monospace">${esc(c.coupon[i])}</td>
       <td><select data-hres="${i}" aria-label="Result of match ${i + 1}"><option value="">to play</option>${[...signs(m)].map(x => `<option>${x}</option>`).join("")}</select></td>
       <td>${[...signs(m)].map((x, j) => `<input data-hodds="${i}-${j}" inputmode="decimal" autocomplete="off" style="max-width:56px" aria-label="Odds ${x} in match ${i + 1}" placeholder="${x}" value="${m.odds && m.odds[j] ? String(m.odds[j]).replace(".", ",") : ""}">`).join(" ")}</td></tr>`).join("")}</table></div>
@@ -1886,18 +1887,21 @@ function tipsHedgeBox(c, box) {
     const back = tipsNum(box.querySelector("[data-hback]").value);
     try { h = await api(`/api/tips/coupons/${c.id}/hedge`, { method: "POST", body: JSON.stringify({ results, odds, back: back >= 0 ? back : null }) }); }
     catch (e) { out.innerHTML = `<div class="note">${esc(e.message)}</div>`; return; }
+    (h.kickoffs || []).forEach((k, i) => { const el = box.querySelector(`[data-hko="${i}"]`); if (el) el.textContent = k ? tipsKickoff(k) : "start not known"; });
     out.innerHTML = tipsHedgeText(c, h);
   };
   box.querySelectorAll("select, input").forEach(el => el.addEventListener(el.tagName === "SELECT" ? "change" : "input", () => { clearTimeout(timer); timer = setTimeout(run, 300); }));
   run();
 }
+const tipsKickoff = iso => new Date(iso).toLocaleString("da-DK", { weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
 function tipsHedgeText(c, h) {
   const kr0 = x => Math.round(x).toLocaleString("da-DK") + " kr";
   if (!h.alive) return `<p>The coupon can no longer have every match right, so there is nothing to hedge.</p>`;
   if (h.error) return `<div class="note">${esc(h.error)}</div>`;
   if (!h.remaining.length) return `<p>Every match right: about ${kr0(h.pays)} on average, depending on how many others had the row.</p>`;
   const name = i => `${i + 1}. ${c.matches[i].home}${c.matches[i].away ? " – " + c.matches[i].away : ""}`;
-  const pick = o => o.map((x, k) => `${esc(name(h.remaining[k]))}: <b>${x}</b>`).join("<br>");
+  const ko = i => h.kickoffs && h.kickoffs[i] ? ` <span class="muted">(${esc(tipsKickoff(h.kickoffs[i]))})</span>` : "";
+  const pick = o => o.map((x, k) => `${esc(name(h.remaining[k]))}${ko(h.remaining[k])}: <b>${x}</b>`).join("<br>");
   const kind = h.remaining.length === 1 ? "Single" : h.remaining.length === 2 ? "Double" : "Treble";
   const bets = h.bets.length ? `<div class="scroll"><table><tr><th>${kind} on</th><th>Odds</th><th>Stake</th></tr>${h.bets.map(b =>
       `<tr><td>${pick(b.outcomes)}</td><td>${num(b.odds)}</td><td>${b.stake < 100 ? tipsKr(b.stake) : kr0(b.stake)}</td></tr>`).join("")}</table></div>` : "";

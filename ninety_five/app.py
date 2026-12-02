@@ -329,7 +329,12 @@ def tips_hedge(coupon_id: int, req: TipsHedgeIn) -> dict:
         raise HTTPException(400, "One entry for every match")
     if any(r and r.strip().upper() not in ("1", "X", "2") for r in req.results):
         raise HTTPException(400, "Results are 1, X or 2, or empty for a match still to play")
-    return tips.hedge(c, req.results, req.odds, req.back)
+    out = tips.hedge(c, req.results, req.odds, req.back)
+    # Fixtures from a little before the coupon was logged, so an older
+    # meeting of the same teams isn't taken.
+    since = pd.Timestamp(c["created_at"]) - pd.Timedelta(hours=3)
+    out["kickoffs"] = tips.kickoffs(c["matches"], history.board(10, now=since))
+    return out
 
 
 @app.delete("/api/tips/coupons/{coupon_id}")

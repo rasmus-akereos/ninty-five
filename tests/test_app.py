@@ -630,5 +630,6 @@ def test_tips_hedge_endpoint(client):
     c = client.post("/api/tips/coupons", json=body).json()
     r = client.post(f"/api/tips/coupons/{c['id']}/hedge", json={"results": ["1", ""]}).json()
     assert r["alive"] and len(r["bets"]) == 2 and r["locked"] > 0
+    assert r["kickoffs"] == [None, None]  # no fixtures stored for these teams
     assert client.post("/api/tips/coupons/999/hedge", json={"results": ["1", ""]}).status_code == 404
     assert client.post(f"/api/tips/coupons/{c['id']}/hedge", json={"results": ["1"]}).status_code == 400
