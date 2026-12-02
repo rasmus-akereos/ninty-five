@@ -329,3 +329,86 @@ def test_shares_from_only_a_few_rows_are_flagged():
     early = [{**m, "crowd": [0, 0, 100]} for m in M[:3]] + M[3:]
     assert "few" in tips.analyse(early, CFG)["warning"]
     assert tips.analyse(M, CFG).get("warning") is None
+
+
+# ------------------------------------------------------------------ hedging
+def played(coupon, matches=None, settings=None):
+    matches = matches or [
+        {"home": "A", "away": "B", "odds": [2.0, 3.5, 4.0], "crowd": [50, 30, 20]},
+        {"home": "C", "away": "D", "odds": [1.8, 3.6, 4.5], "crowd": [60, 25, 15]},
+    ]
+    return {"coupon": coupon, "matches": matches, "settings": settings or {"pool": 10000, "rows": 2000, "stake": 5}}
+
+
+def test_a_coupon_with_a_wrong_result_is_not_hedged():
+    h = tips.hedge(played(["1", "X"]), ["2", None])
+    assert h["alive"] is False and "bets" not in h
+
+
+def test_one_match_left_locks_the_same_amount_whatever_happens():
+    h = tips.hedge(played(["1", "X"]), ["1", None])
+    # The row 1-X: 50% x 25% of 2,000 rows have it; the pool is 10,000 kr.
+    lam = 2000 * 0.5 * 0.25
+    prize = 10000 * (1 - math.exp(-lam)) / lam
+    assert h["alive"] and h["remaining"] == [1]
+    win = next(s for s in h["scenarios"] if s["outcomes"] == ["X"])
+    assert win["pays"] == pytest.approx(prize)
+    bets = {tuple(b["outcomes"]): b for b in h["bets"]}
+    assert set(bets) == {("1",), ("2",)}
+    assert bets[("1",)]["stake"] == pytest.approx(prize / 1.8) and bets[("2",)]["stake"] == pytest.approx(prize / 4.5)
+    # Every outcome ends at the same amount: the prize less the margin on the bets.
+    assert h["locked"] == pytest.approx(prize * (1 - 1 / 1.8 - 1 / 4.5))
+    assert all(s["hedged"] == pytest.approx(h["locked"]) for s in h["scenarios"])
+    # Holding is worth the chance of X times the prize; the hedge costs a little of that.
+    p = h["scenarios"][1]["p"]
+    assert h["hold_ev"] == pytest.approx(p * prize) and h["hedged_ev"] < h["hold_ev"]
+
+
+def test_two_matches_left_are_hedged_with_doubles():
+    h = tips.hedge(played(["1", "X"]), [None, None])
+    assert len(h["scenarios"]) == 9 and len(h["bets"]) == 8
+    one_two = next(b for b in h["bets"] if b["outcomes"] == ["2", "1"])
+    assert one_two["odds"] == pytest.approx(4.0 * 1.8)
+    assert all(s["hedged"] == pytest.approx(h["locked"]) for s in h["scenarios"])
+
+
+def test_with_two_signs_left_the_smaller_prize_is_locked():
+    h = tips.hedge(played(["1", "1X"]), ["1", None])
+    wins = [s for s in h["scenarios"] if s["pays"] > 0]
+    assert len(wins) == 2 and len(h["bets"]) == 1
+    assert h["locked"] == pytest.approx(min(s["pays"] for s in wins) * (1 - 1 / 4.5))
+    big = max(wins, key=lambda s: s["pays"])
+    assert big["hedged"] > h["locked"]
+
+
+def test_new_odds_replace_the_ones_on_the_coupon():
+    h = tips.hedge(played(["1", "X"]), ["1", None], odds=[None, [2.2, 3.4, 3.4]])
+    bets = {tuple(b["outcomes"]): b for b in h["bets"]}
+    assert bets[("1",)]["odds"] == 2.2
+    assert sum(s["p"] for s in h["scenarios"]) == pytest.approx(1)
+
+
+def test_a_finished_coupon_just_says_what_it_pays():
+    h = tips.hedge(played(["1", "X"]), ["1", "X"])
+    assert h["alive"] and h["remaining"] == [] and h["pays"] > 0 and "bets" not in h
+
+
+def test_hedging_needs_odds_for_the_matches_left():
+    m = [{"home": "A", "away": "B", "odds": [2.0, 3.5, 4.0], "crowd": [50, 30, 20]},
+         {"home": "C", "away": "D", "odds": None, "crowd": [60, 25, 15]}]
+    assert "odds" in tips.hedge(played(["1", "X"], matches=m), ["1", None])["error"]
+
+
+def test_a_hedge_can_just_win_back_the_stake():
+    c = {**played(["1", "X"], settings={"pool": 10000, "rows": 20, "stake": 5}), "cost": 20}  # a prize of about 3,700 kr
+    full = tips.hedge(c, ["1", None])
+    h = tips.hedge(c, ["1", None], back=20)
+    S = 1 / 1.8 + 1 / 4.5
+    # If the coupon loses, the bets pay back exactly its 20 kr: break even.
+    assert h["staked"] == pytest.approx(20 * S / (1 - S))
+    assert all(s["net"] == pytest.approx(0) for s in h["scenarios"] if s["pays"] == 0)
+    win = next(s for s in h["scenarios"] if s["pays"] > 0)
+    assert win["hedged"] == pytest.approx(win["pays"] - h["staked"]) and win["net"] == pytest.approx(win["hedged"] - 20)
+    assert h["staked"] < full["staked"] and h["hedged_ev"] > full["hedged_ev"]
+    # More back than a full lock can give is a full lock.
+    assert tips.hedge(c, ["1", None], back=10**6)["staked"] == pytest.approx(full["staked"])

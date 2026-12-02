@@ -311,6 +311,27 @@ def tips_settle(coupon_id: int, req: TipsSettleIn) -> dict:
                                pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"))
 
 
+class TipsHedgeIn(BaseModel):
+    results: list[str | None] = Field(max_length=30)
+    odds: list[list[float] | None] | None = Field(None, max_length=30)
+    back: float | None = Field(None, ge=0)  # kr. back if the coupon loses; None locks in the most
+
+
+@app.post("/api/tips/coupons/{coupon_id}/hedge")
+def tips_hedge(coupon_id: int, req: TipsHedgeIn) -> dict:
+    """Bets on the matches left that lock in an amount on a coupon still
+    alive: the result so far per match ("" for a match still to play)."""
+    c = history.tips_coupon(coupon_id)
+    if c is None:
+        raise HTTPException(404, "No such coupon")
+    n = len(c["coupon"])
+    if len(req.results) != n or (req.odds is not None and len(req.odds) != n):
+        raise HTTPException(400, "One entry for every match")
+    if any(r and r.strip().upper() not in ("1", "X", "2") for r in req.results):
+        raise HTTPException(400, "Results are 1, X or 2, or empty for a match still to play")
+    return tips.hedge(c, req.results, req.odds, req.back)
+
+
 @app.delete("/api/tips/coupons/{coupon_id}")
 def tips_delete(coupon_id: int) -> dict:
     """Remove a coupon logged by mistake (open coupons only)."""

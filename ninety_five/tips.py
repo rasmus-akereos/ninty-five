@@ -151,12 +151,10 @@ def payout_share(n_matches: int) -> float:
     return _RETURN[-1][1] * _RETURN[-1][2]
 
 
-def analyse(matches: list[dict], cfg: dict, mine: list[str] | None = None, budget: float | None = None) -> dict:
-    """Per sign: p, the other tippers' share q and p/q; the value of the
-    coupon `mine` (one string of signs per match, e.g. ["1", "X2", "1X2"]);
-    the best single rows; and with a budget (kr) the best coupon of sikre,
-    halv- and helgarderinger within it."""
-    payout = float(cfg.get("payout") or payout_share(len(matches)))
+def _pool(cfg: dict, n_matches: int) -> tuple:
+    """(payout share, stake per row, pool, rows sold, sole-winner guarantee)
+    from a coupon's settings."""
+    payout = float(cfg.get("payout") or payout_share(n_matches))
     stake = float(cfg.get("stake") or 5)
     pool = float(cfg["pool"]) if cfg.get("pool") else None
     guarantee = float(cfg.get("guarantee") or 0)
@@ -167,6 +165,37 @@ def analyse(matches: list[dict], cfg: dict, mine: list[str] | None = None, budge
         pool = max(pool or 0.0, payout * rows_sold * stake)
     else:
         rows_sold = round(pool / (payout * stake)) if pool else None
+    return payout, stake, pool, rows_sold, guarantee
+
+
+def _shares(crowd: list | None) -> list[float] | None:
+    """The other tippers' share of each sign. A sign shown as 0% has under
+    0.5% of the rows, not none (as in tips_results)."""
+    if not crowd or sum(crowd) <= 0:
+        return None
+    floored = [max(c, 0.5) for c in crowd]
+    return [c / sum(floored) for c in floored]
+
+
+def _prize(qrow: float, pm: tuple) -> float:
+    """What a row with every match right is paid on average, when a share
+    qrow of all rows sold is the same row (the others with it, Poisson)."""
+    payout, stake, pool, rows_sold, guarantee = pm
+    if rows_sold:
+        lam = rows_sold * qrow
+        share = pool * ((1 - math.exp(-lam)) / lam if lam > 1e-9 else 1.0)
+        # "Garanti til enlige": alone with the row, at least the guarantee.
+        return share + math.exp(-lam) * max(0.0, guarantee - pool)
+    return payout * stake / qrow
+
+
+def analyse(matches: list[dict], cfg: dict, mine: list[str] | None = None, budget: float | None = None) -> dict:
+    """Per sign: p, the other tippers' share q and p/q; the value of the
+    coupon `mine` (one string of signs per match, e.g. ["1", "X2", "1X2"]);
+    the best single rows; and with a budget (kr) the best coupon of sikre,
+    halv- and helgarderinger within it."""
+    pm = _pool(cfg, len(matches))
+    payout, stake, pool, rows_sold, guarantee = pm
     out, problems = [], []
     for i, m in enumerate(matches, 1):
         p, source = _probabilities(m)
@@ -178,9 +207,7 @@ def analyse(matches: list[dict], cfg: dict, mine: list[str] | None = None, budge
             problems.append(f"No 'Andre tippere' % for {label}.")
         elif p is not None and len(crowd) != len(p):
             problems.append(f"{label} has {len(p)} prices but {len(crowd)} percentages.")
-        # A sign shown as 0% has under 0.5% of the rows, not none (as in tips_results).
-        floored = [max(c, 0.5) for c in crowd] if crowd and sum(crowd) > 0 else None
-        q = [c / sum(floored) for c in floored] if floored else None
+        q = _shares(crowd)
         ratio = [a / b for a, b in zip(p, q)] if p and q and len(p) == len(q) else None
         out.append({**m, "p": p, "p_source": source, "q": q, "ratio": ratio,
                     "signs": SIGNS.get(len(p or crowd or []), "1X2")})
@@ -195,12 +222,7 @@ def analyse(matches: list[dict], cfg: dict, mine: list[str] | None = None, budge
                 " Switch on 'Andre tippere %' on the coupon before importing, or type the numbers in."}
 
     def value(prow: float, qrow: float) -> float:
-        if rows_sold:
-            lam = rows_sold * qrow
-            share = pool * prow * ((1 - math.exp(-lam)) / lam if lam > 1e-9 else 1.0)
-            # "Garanti til enlige": alone with the row (no others, Poisson), at least the guarantee.
-            return share + prow * math.exp(-lam) * max(0.0, guarantee - pool)
-        return payout * stake * prow / qrow
+        return prow * _prize(qrow, pm)
 
     def evaluate(coupon: list[str]) -> dict:
         idx = []
@@ -295,6 +317,81 @@ def _suggest(out: list[dict], evaluate, budget: float, stake: float, rows: list[
         if best is None or key(cur) > key(best):
             best = cur
     return best or {"error": "No coupon fits the budget."}
+
+
+MAX_LEFT = 3  # matches still to play that a hedge is worked out for
+
+
+def hedge(coupon: dict, results: list[str | None], odds: list[list[float] | None] | None = None,
+          back: float | None = None) -> dict:
+    """Hedge a played coupon that is still alive with fixed-odds bets at
+    Danske Spil on the matches left.
+
+    `results` has the sign that came in for each finished match and None (or
+    "") for a match still to play; `odds` can replace the coupon's odds for a
+    match left (they move before kick-off). Each way the matches left can end
+    pays the coupon either nothing or the prize for that row (from the pool,
+    the rows sold and the other tippers' shares, as when it was valued). A
+    single on each outcome of one match left, or a double/treble on each
+    combination of several, that the coupon loses on is staked so that every
+    way ends with the same amount: the smallest prize the coupon can still win
+    less the bookmaker's margin on the bets. With `back` (kr) the bets are
+    smaller: a lost coupon gets that much back (its cost to break even) and a
+    win keeps the rest of the prize; it is never more than the full lock. Only
+    the top prize (every match right) is counted. `net` counts the coupon's
+    cost as well."""
+    ms, picks = coupon["matches"], [s.upper() for s in coupon["coupon"]]
+    results = [(r or "").strip().upper() or None for r in results]
+    odds = odds or [None] * len(ms)
+    pm = _pool({**coupon.get("settings", {}), "rows_sold": (coupon.get("settings") or {}).get("rows")}, len(ms))
+    signs = [SIGNS.get(len(m.get("odds") or m.get("crowd") or []), "1X2") for m in ms]
+    if any(r is not None and r not in picks[i] for i, r in enumerate(results)):
+        return {"alive": False}
+    q = [_shares(m.get("crowd")) for m in ms]
+    if any(x is None for x in q):
+        return {"alive": True, "error": "The coupon has no other tippers' shares to work out the prize from."}
+    left = [i for i, r in enumerate(results) if r is None]
+    qdone = math.prod(q[i][signs[i].index(results[i])] for i in range(len(ms)) if i not in left)
+    if not left:
+        return {"alive": True, "remaining": [], "pays": _prize(qdone, pm)}
+    if len(left) > MAX_LEFT:
+        return {"alive": True, "remaining": left,
+                "error": f"{len(left)} matches left: a hedge is worked out with {MAX_LEFT} or fewer left."}
+    prices, chances = {}, {}
+    for i in left:
+        o = odds[i] if odds[i] else ms[i].get("odds")
+        if not o or len(o) != len(signs[i]) or not all(x and x > 1 for x in o):
+            return {"alive": True, "remaining": left,
+                    "error": f"No odds for match {i + 1} ({ms[i].get('home')} – {ms[i].get('away')})."}
+        prices[i] = [float(x) for x in o]
+        chances[i] = _probabilities({"odds": prices[i]} if odds[i] else ms[i])[0]
+    scenarios = []
+    for combo in itertools.product(*[range(len(signs[i])) for i in left]):
+        outcomes = [signs[i][j] for i, j in zip(left, combo)]
+        win = all(o in picks[i] for i, o in zip(left, outcomes))
+        qrow = qdone * math.prod(q[i][j] for i, j in zip(left, combo))
+        scenarios.append({"outcomes": outcomes, "p": math.prod(chances[i][j] for i, j in zip(left, combo)),
+                          "odds": math.prod(prices[i][j] for i, j in zip(left, combo)),
+                          "pays": _prize(qrow, pm) if win else 0.0})
+    smallest = min(s["pays"] for s in scenarios if s["pays"] > 0)
+    margin = sum(1 / s["odds"] for s in scenarios if s["pays"] == 0)
+    full = smallest * (1 - margin)  # the most every way can end with
+    target = full if back is None or margin >= 1 else min(float(back), full)
+    # A lost coupon ends at target: each bet pays target plus all the bets.
+    staked = target * margin / (1 - margin) if margin < 1 else smallest * margin
+    bets = [{"outcomes": s["outcomes"], "odds": s["odds"], "stake": (target + staked) / s["odds"]}
+            for s in scenarios if s["pays"] == 0]
+    cost = float(coupon.get("cost") or 0)
+    for s in scenarios:
+        s["hedged"] = s["pays"] - staked + (target + staked if s["pays"] == 0 else 0.0)
+        s["net"] = s["hedged"] - cost
+    out = {"alive": True, "remaining": left, "scenarios": scenarios, "bets": bets, "staked": staked,
+           "locked": min(s["hedged"] for s in scenarios), "full": full, "cost": cost,
+           "hold_ev": sum(s["p"] * s["pays"] for s in scenarios),
+           "hedged_ev": sum(s["p"] * s["hedged"] for s in scenarios)}
+    if margin >= 1:
+        out["error"] = "The odds on the outcomes left carry so much margin that no hedge locks in a profit."
+    return out
 
 
 def hit(coupon: list[str], outcomes: list[str]) -> bool:

@@ -620,3 +620,15 @@ def test_importing_results_settles_played_coupons(client):
     assert r["settled"] == 1
     c = client.get("/api/tips/coupons").json()["coupons"][0]
     assert c["id"] == cid and c["outcomes"] == ["X", "1"] and c["received"] == 602 and c["status"] == "won"
+
+
+def test_tips_hedge_endpoint(client):
+    body = {"game": "Tips 4", "name": "Aftentips", "coupon": ["1", "X"], "rows": 1, "cost": 5, "chance": 0.1, "ev": 6,
+            "matches": [{"home": "A", "away": "B", "odds": [2.0, 3.5, 4.0], "crowd": [50, 30, 20]},
+                        {"home": "C", "away": "D", "odds": [1.8, 3.6, 4.5], "crowd": [60, 25, 15]}],
+            "settings": {"pool": 10000, "rows": 2000, "stake": 5}}
+    c = client.post("/api/tips/coupons", json=body).json()
+    r = client.post(f"/api/tips/coupons/{c['id']}/hedge", json={"results": ["1", ""]}).json()
+    assert r["alive"] and len(r["bets"]) == 2 and r["locked"] > 0
+    assert client.post("/api/tips/coupons/999/hedge", json={"results": ["1", ""]}).status_code == 404
+    assert client.post(f"/api/tips/coupons/{c['id']}/hedge", json={"results": ["1"]}).status_code == 400
