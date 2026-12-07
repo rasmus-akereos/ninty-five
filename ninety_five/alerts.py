@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import threading
 import urllib.parse
 import urllib.request
 from zoneinfo import ZoneInfo
@@ -232,3 +233,20 @@ def raise_alert(history, alert: dict | None, now: pd.Timestamp) -> int | None:
     if new_id is not None:
         deliver(history, now)
     return new_id
+
+
+def start(history, wake: float = 300, stop: threading.Event | None = None) -> threading.Thread | None:
+    """Start the thread that sends alerts still waiting, every five minutes
+    (None when background work is switched off with NINETY_FIVE_SCHEDULER=0)."""
+    if os.environ.get("NINETY_FIVE_SCHEDULER", "1") == "0":
+        return None
+    stop = stop or threading.Event()
+
+    def loop() -> None:
+        while not stop.is_set():
+            deliver(history, pd.Timestamp.now(tz="UTC"))
+            stop.wait(wake)
+
+    t = threading.Thread(target=loop, name="ninety-five-alerts", daemon=True)
+    t.start()
+    return t

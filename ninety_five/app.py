@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import (fixtures, implied, import_odds, scheduler, service, sharp_odds, stats, tips, tips_results, track, tuning,
+from . import (alerts, fixtures, implied, import_odds, scheduler, service, sharp_odds, stats, tips, tips_results, track, tuning,
                uefa, us_sports, validate)
 from .model import COMBO_SEP, DixonColes, combo_probability, markets, overlap
 from .history import HistoryStore
@@ -33,6 +33,8 @@ async def lifespan(_app):
         log.warning("could not apply tuned settings: %s", exc)
     # The daily fetch (07:00 Copenhagen time, with catch-up on start).
     scheduler.start(history, store)
+    # Alerts that couldn't be sent at once are retried every five minutes.
+    alerts.start(history)
     yield
 
 
@@ -227,10 +229,14 @@ def tips_results_import(req: TipsResultsIn) -> dict:
     added = history.save_tips_results(good, now)
     # Played coupons these results decide are settled with them.
     settled = tips_results.settlements(history.tips_results(), history.tips_coupons())
+    raised = 0
     for coupon_id, outcomes, paid in settled:
-        history.settle_tips(coupon_id, outcomes, paid, now)
+        coupon = history.settle_tips(coupon_id, outcomes, paid, now)
+        # A coupon that paid is worth telling the user about (alerts.py).
+        if alerts.raise_alert(history, alerts.paid_alert(coupon, outcomes, paid), pd.Timestamp(now)) is not None:
+            raised += 1
     return {"added": added, "skipped": len(rows) - len(good), "total": len(history.tips_results()),
-            "settled": len(settled)}
+            "settled": len(settled), "alerts": raised}
 
 
 @app.get("/api/tips/results")
@@ -345,6 +351,45 @@ def tips_delete(coupon_id: int) -> dict:
     if not history.delete_open_tips(coupon_id):
         raise HTTPException(409, "A settled coupon stays in the log")
     return {"deleted": coupon_id}
+
+
+# ------------------------------------------------------------------ alerts
+def _alert_settings() -> dict:
+    return alerts.settings(history.alert_settings())
+
+
+@app.get("/api/alerts")
+def alerts_list() -> dict:
+    """The latest alerts, their settings, and whether they can be sent."""
+    cfg = alerts.config()
+    return {"alerts": history.alerts(), "settings": _alert_settings(),
+            "delivery": {"configured": cfg["server"] is not None, "problem": cfg["problem"]}}
+
+
+@app.put("/api/alerts/settings")
+def alerts_settings(patch: dict) -> dict:
+    """Change some alert settings; the others stay."""
+    try:
+        good = alerts.checked(patch)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    stored = history.alert_settings() or {}
+    merged = {**stored, **good}
+    if "kinds" in good:
+        merged["kinds"] = {**(stored.get("kinds") or {}), **good["kinds"]}
+    history.set_alert_settings(merged)
+    return _alert_settings()
+
+
+@app.post("/api/alerts/test")
+def alerts_test() -> dict:
+    """Send a test alert, to see that the phone and the laptop are reached."""
+    now = pd.Timestamp.now(tz="UTC")
+    new_id = alerts.raise_alert(history, alerts.test_alert(now), now)
+    row = next((a for a in history.alerts() if a["id"] == new_id), None)
+    if row is None:  # two presses within the same second
+        raise HTTPException(409, "A test alert was sent a moment ago")
+    return {"alert": row}
 
 
 @app.get("/api/track-record")

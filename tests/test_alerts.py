@@ -197,3 +197,17 @@ def test_an_alert_that_can_not_be_sent_for_an_hour_is_marked_not_delivered(histo
     assert history.alerts()[0]["state"] == "waiting"
     alerts.deliver(history, UTC("2026-12-07 14:01"))
     assert history.alerts()[0]["state"] == "failed" and history.undelivered_alerts() == []
+
+
+def test_the_timer_is_off_in_tests_and_delivers_when_on(history, ntfy, monkeypatch):
+    assert alerts.start(history) is None            # NINETY_FIVE_SCHEDULER=0 (conftest)
+    monkeypatch.setenv("NINETY_FIVE_SCHEDULER", "1")
+    history.add_alert(A, 2, T0)
+    stop = threading.Event()
+    t = alerts.start(history, wake=0.01, stop=stop)
+    for _ in range(200):
+        if ntfy:
+            break
+        time.sleep(0.01)
+    stop.set(); t.join(1)
+    assert len(ntfy) == 1

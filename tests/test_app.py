@@ -598,7 +598,7 @@ def test_tips_results_are_imported_and_summed_up(client):
     body = {"coupons": [coupon(), coupon(date="søn, 29 nov 2026, 00:25", pool="7.497,00", prizes=[(2, 7, "1.071,00")]),
                         {"game": "Tips 5", "date": "nonsense", "matches": []}]}
     r = client.post("/api/tips/results", json=body).json()
-    assert r == {"added": 2, "skipped": 1, "total": 2, "settled": 0}
+    assert r == {"added": 2, "skipped": 1, "total": 2, "settled": 0, "alerts": 0}
     assert client.post("/api/tips/results", json=body).json()["added"] == 0
     s = client.get("/api/tips/results").json()
     t = s["types"][0]
@@ -633,3 +633,81 @@ def test_tips_hedge_endpoint(client):
     assert r["kickoffs"] == [None, None]  # no fixtures stored for these teams
     assert client.post("/api/tips/coupons/999/hedge", json={"results": ["1", ""]}).status_code == 404
     assert client.post(f"/api/tips/coupons/{c['id']}/hedge", json={"results": ["1"]}).status_code == 400
+
+
+# ------------------------------------------------------------------ alerts
+from ninety_five import alerts  # noqa: E402
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    out = []
+    monkeypatch.setenv("NINETY_FIVE_NTFY_URL", "http://127.0.0.1:2586/ninety-five")
+    monkeypatch.setattr(alerts, "_post", lambda server, payload: out.append(payload))
+    return out
+
+
+def _nattens(client, signs):
+    """A played Tips 5 'Nattens kampe' that test_tips_results.coupon() decides (it ends X, 1)."""
+    played = {"game": "Tips 5", "name": "Nattens kampe", "coupon": signs, "rows": 1, "cost": 5, "chance": 0.1,
+              "ev": 4, "settings": {}, "matches": [{"home": "A", "away": "B"}, {"home": "C", "away": "D"}]}
+    return client.post("/api/tips/coupons", json=played).json()
+
+
+def _result():
+    from tests.test_tips_results import coupon
+    return coupon(prizes=[(2, 13, "602,00")])
+
+
+def test_results_that_pay_a_played_coupon_raise_one_alert(client, sent):
+    c = _nattens(client, ["X", "1"])
+    r = client.post("/api/tips/results", json={"coupons": [_result()]}).json()
+    assert r["settled"] == 1 and r["alerts"] == 1
+    assert len(sent) == 1 and sent[0]["message"] == "All 2 right. Paid 602 kr." and sent[0]["priority"] == 2
+    assert sent[0]["title"] == "Nattens kampe Tips 5: paid"
+    again = client.post("/api/tips/results", json={"coupons": [_result()]}).json()
+    assert again["alerts"] == 0 and len(sent) == 1
+    listed = client.get("/api/alerts").json()
+    assert [a["key"] for a in listed["alerts"]] == [f"paid:{c['id']}"] and listed["alerts"][0]["state"] == "delivered"
+    assert listed["delivery"] == {"configured": True, "problem": None}
+
+
+def test_results_that_pay_nothing_raise_no_alert(client, sent):
+    _nattens(client, ["1", "2"])
+    r = client.post("/api/tips/results", json={"coupons": [_result()]}).json()
+    assert r["settled"] == 1 and r["alerts"] == 0 and sent == []
+
+
+def test_the_import_succeeds_with_ntfy_down_and_the_alert_goes_later(client, monkeypatch):
+    monkeypatch.setenv("NINETY_FIVE_NTFY_URL", "http://127.0.0.1:2586/ninety-five")
+    def down(server, payload):
+        raise ConnectionRefusedError()
+    monkeypatch.setattr(alerts, "_post", down)
+    _nattens(client, ["X", "1"])
+    r = client.post("/api/tips/results", json={"coupons": [_result()]})
+    assert r.status_code == 200 and r.json()["settled"] == 1
+    assert client.get("/api/alerts").json()["alerts"][0]["state"] == "waiting"
+    later = []
+    monkeypatch.setattr(alerts, "_post", lambda server, payload: later.append(payload))
+    assert alerts.deliver(app_mod.history, pd.Timestamp.now(tz="UTC")) == 1 and len(later) == 1
+
+
+def test_alert_settings_are_changed_and_checked(client):
+    assert client.get("/api/alerts").json()["settings"]["quiet_from"] == "23:00"
+    r = client.put("/api/alerts/settings", json={"quiet_from": "22:00", "kinds": {"new_coupons": False}})
+    assert r.json()["quiet_from"] == "22:00" and r.json()["kinds"]["new_coupons"] is False and r.json()["kinds"]["hedge"] is True
+    r = client.put("/api/alerts/settings", json={"kinds": {"paid": False}})
+    assert r.json()["kinds"]["new_coupons"] is False and r.json()["kinds"]["paid"] is False
+    assert client.put("/api/alerts/settings", json={"budget": -5}).status_code == 400
+
+
+def test_the_test_alert_is_sent_and_listed(client, sent):
+    a = client.post("/api/alerts/test").json()["alert"]
+    assert a["kind"] == "test" and a["state"] == "delivered" and sent[0]["title"] == "ninety-five: test alert"
+
+
+def test_without_ntfy_the_page_is_told(client, monkeypatch, tmp_path):
+    monkeypatch.delenv("NINETY_FIVE_NTFY_URL", raising=False)
+    monkeypatch.setattr("ninety_five.fixtures.ENV_FILE", tmp_path / "no.env")
+    assert client.get("/api/alerts").json()["delivery"] == {"configured": False, "problem": None}
+    assert client.post("/api/alerts/test").json()["alert"]["state"] == "waiting"
