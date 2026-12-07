@@ -91,6 +91,14 @@ button.small { padding: 4px 10px; font-size: 12px; border-radius: 999px; }
 .muted { color: var(--muted); }
 .pos { color: var(--good); } .neg { color: var(--bad); }
 .scroll { overflow-x: auto; }
+#tips-alerts { margin: 4px 0 12px; font-size: 13px; }
+#tips-alerts .alert { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; padding: 4px 0; border-top: 1px solid color-mix(in srgb, var(--muted) 25%, transparent); }
+#tips-alerts .alert .when { color: var(--muted); white-space: nowrap; }
+#tips-alerts .alert .what { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+#tips-alerts .setrow { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+#tips-alerts label.check { display: inline-flex; align-items: center; gap: 6px; }
+#tips-alerts label.check input { width: auto; min-height: 0; margin: 0; }
+tr.flash td { background: var(--warn-bg); transition: background .3s; }
 .note { background: var(--warn-bg); color: var(--text); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); padding: 8px 12px; border-radius: 10px; margin: 8px 0; font-size: 13px; }
 details summary { cursor: pointer; color: var(--muted); }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
@@ -335,6 +343,7 @@ a.bookmarklet { display: inline-block; padding: 3px 12px; border-radius: 999px; 
   <div id="tab-tips" class="tabpane" hidden>
   <section>
     <div class="board-head"><h2>Tips</h2><span class="muted" id="tips-title">Pool coupons: you play against the other tippers.</span></div>
+    <div id="tips-alerts"></div>
     <div class="tipsbar">
       <div><label for="tips-pool" title="The amount at the top of the coupon when it guarantees the pool (Tips 4–5: 7.500 / 10.000 / 15.000 kr.)">Guaranteed pool (kr)</label><input id="tips-pool" inputmode="decimal" autocomplete="off" placeholder="none"></div>
       <div><label for="tips-rows" title="How many rows the others play on this kind of coupon, estimated from past results (bookmark below). Empty: worked out from the pool instead.">Rows sold (estimate)</label><input id="tips-rows" inputmode="decimal" autocomplete="off" placeholder="from results"></div>
@@ -1021,6 +1030,7 @@ window.addEventListener("message", async e => {
     $("tips-msg").innerHTML = `<div class="note">${esc(`Read ${coupons.length} results from Danske Spil: ${r.added} new` + (r.skipped ? `, ${r.skipped} not readable` : "") + `. ${r.total} stored.` +
       (r.settled ? ` Settled ${r.settled} played coupon${r.settled > 1 ? "s" : ""} with them.` : ""))}</div>`;
     if (r.settled) loadTipsLog();
+    loadTipsAlerts();
   } catch (err) {
     answer = { error: err.message };
     $("tips-msg").innerHTML = `<div class="note">${esc(`Couldn't store the results: ${err.message}`)}</div>`;
@@ -1036,6 +1046,14 @@ async function handleImport() {
     history.replaceState(null, "", location.pathname);
     showTab("tips");
     $("tips-msg").innerHTML = `<div class="note">Reading results on Danske Spil… they arrive here when every coupon has been opened.</div>`;
+    return;
+  }
+  // A link from an alert: the Tips tab, at the coupon it is about.
+  const toCoupon = location.hash.match(/^#tips-coupon=(\d+)$/);
+  if (toCoupon) {
+    history.replaceState(null, "", location.pathname);
+    showTab("tips");
+    tipsShowCoupon(toCoupon[1]);
     return;
   }
   if (!location.hash.startsWith("#import=")) return;
@@ -1935,7 +1953,7 @@ async function loadTipsLog() {
          <input data-tpaid="${c.id}" inputmode="decimal" placeholder="paid kr" autocomplete="off" aria-label="Amount paid (kr)" style="max-width:90px">
          <button class="small" data-tsettle="${c.id}">Save</button> <button class="small" data-thedge="${c.id}" title="Bets on the matches left that lock in an amount">Hedge</button> <button class="small" data-tdel="${c.id}" title="Remove a coupon logged by mistake">Remove</button></span>`
       : `<span class="${c.status === "won" ? "pos" : "neg"}">${c.status === "won" ? "Won " + tipsKr(c.received) : "Lost"}</span> <span class="muted">${esc((c.outcomes || []).join(""))}</span>`;
-    return `<tr><td>${esc(new Date(c.created_at).toLocaleDateString("da-DK"))}</td><td title="${esc(teams)}">${esc([c.game, c.name].filter(Boolean).join(" · "))}</td>
+    return `<tr id="tips-coupon-${c.id}"><td>${esc(new Date(c.created_at).toLocaleDateString("da-DK"))}</td><td title="${esc(teams)}">${esc([c.game, c.name].filter(Boolean).join(" · "))}</td>
       <td style="font-family:ui-monospace,monospace">${esc(c.coupon.join(" / "))}</td><td>${tipsKr(c.cost)}</td><td>${oneIn(c.chance)}</td><td>${tipsKr(c.ev)}</td><td>${res}</td></tr>`
       + (c.status === "open" ? `<tr data-hrow="${c.id}" hidden><td colspan="7"><div data-hbox="${c.id}"></div></td></tr>` : "");
   }).join("");
@@ -1974,6 +1992,63 @@ $("tips-clear").onclick = () => {
   tipsSaveSettings(); clearTimeout(tipsTimer); tipsTimer = setTimeout(tipsAnalyse, 350);
 }));
 
+// ------------------------------------------------------------ Tips alerts
+// What the app has told the user (alerts.py): the latest alerts, whether ntfy
+// took them, and the few settings. The text of an alert only hints; the
+// coupon it links to has the numbers.
+const DK_TIME = { timeZone: "Europe/Copenhagen" };
+function alertWhen(iso) {
+  const d = new Date(iso), day = x => x.toLocaleDateString("da-DK", DK_TIME);
+  const t = d.toLocaleTimeString("da-DK", { ...DK_TIME, hour: "2-digit", minute: "2-digit" });
+  return day(d) === day(new Date()) ? t : `${d.toLocaleDateString("da-DK", { ...DK_TIME, day: "numeric", month: "numeric" })} ${t}`;
+}
+let tipsAlertsNote = "";
+async function loadTipsAlerts(force) {
+  const box = $("tips-alerts");
+  // Don't redraw under the user's hands while a setting is being changed.
+  if (!force && box.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+  let r;
+  try { r = await api("/api/alerts"); } catch (e) { box.innerHTML = `<div class="note">${esc(`Alerts: ${e.message}`)}</div>`; return; }
+  const d = r.delivery, s = r.settings;
+  const state = d.problem ? d.problem : d.configured ? "" : "Not sent anywhere yet: ntfy isn't set up (docs/notifications.md).";
+  const list = r.alerts.slice(0, 10).map(a => `<div class="alert"><span class="when">${esc(alertWhen(a.created_at))}</span>
+      <span class="what"><b>${esc(a.title)}</b> ${esc(a.body)}${a.state === "waiting" ? ` <span class="muted">(not sent yet)</span>` : a.state === "failed" ? ` <span class="neg">(not delivered)</span>` : ""}</span>
+      ${a.coupon_id ? `<a href="#tips-coupon=${a.coupon_id}">Open</a>` : ""}</div>`).join("");
+  const wasOpen = box.querySelector("details")?.open;
+  box.innerHTML = `<div class="board-head"><b>Alerts</b>${state ? `<span class="muted">${esc(state)}</span>` : ""}</div>
+    ${list || `<p class="muted" style="margin:4px 0">No alerts yet.</p>`}
+    ${tipsAlertsNote ? `<div class="note">${esc(tipsAlertsNote)}</div>` : ""}
+    <details${wasOpen ? " open" : ""}><summary>Alert settings</summary>
+      <div class="setrow"><label>Quiet from <input type="time" id="alert-quiet-from" value="${esc(s.quiet_from)}"></label>
+        <label>to <input type="time" id="alert-quiet-to" value="${esc(s.quiet_to)}"></label>
+        <span class="muted">Danish time. Alerts in quiet hours arrive without sound.</span></div>
+      <div class="setrow"><label class="check"><input type="checkbox" id="alert-kind-paid"${s.kinds.paid ? " checked" : ""}> A played coupon paid</label>
+        <button class="small" id="alert-test">Send a test alert</button></div>
+    </details>`;
+  const save = async patch => {
+    try { await api("/api/alerts/settings", { method: "PUT", body: JSON.stringify(patch) }); tipsAlertsNote = ""; }
+    catch (e) { tipsAlertsNote = e.message; }
+    loadTipsAlerts(true);
+  };
+  $("alert-quiet-from").onchange = e => e.target.value && save({ quiet_from: e.target.value });
+  $("alert-quiet-to").onchange = e => e.target.value && save({ quiet_to: e.target.value });
+  $("alert-kind-paid").onchange = e => save({ kinds: { paid: e.target.checked } });
+  $("alert-test").onclick = async () => {
+    try { await api("/api/alerts/test", { method: "POST" }); tipsAlertsNote = ""; }
+    catch (e) { tipsAlertsNote = e.message; }
+    loadTipsAlerts(true);
+  };
+}
+setInterval(() => { if (!$("tab-tips").hidden && !document.hidden) loadTipsAlerts(); }, 60000);
+async function tipsShowCoupon(id) {
+  await loadTipsLog();
+  const row = $("tips-coupon-" + id);
+  if (!row) return;  // removed since the alert: the Tips tab is enough
+  row.scrollIntoView({ block: "center" });
+  row.classList.add("flash");
+  setTimeout(() => row.classList.remove("flash"), 4000);
+}
+
 // ------------------------------------------------------------------ init
 function showTab(name) {
   if (!["matches", "bets", "us", "tips", "stats"].includes(name)) name = "matches";
@@ -1984,7 +2059,7 @@ function showTab(name) {
   $("tab-us").hidden = name !== "us";
   $("tab-tips").hidden = name !== "tips";
   document.body.dataset.tab = name;
-  if (name === "tips") { renderTips(); loadTipsLog(); loadTipsKinds(); }
+  if (name === "tips") { renderTips(); loadTipsLog(); loadTipsKinds(); loadTipsAlerts(); }
   if (name === "us") loadUs();
   store.set("tab", name);
   if (name === "stats") loadStats();
