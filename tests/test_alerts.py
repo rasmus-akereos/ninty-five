@@ -65,3 +65,38 @@ def test_nothing_paid_is_no_alert():
 
 def test_a_coupon_without_a_name_still_has_a_title():
     assert alerts.paid_alert({**COUPON, "name": None}, ["1", "X", "1", "2"], 50)["title"] == "Tips 4: paid"
+
+
+from ninety_five.history import HistoryStore
+
+A = {"key": "paid:7", "kind": "paid", "title": "Formiddagstips Tips 4: paid", "body": "All 4 right. Paid 1,240 kr.", "coupon_id": 7}
+T0 = "2026-12-07T12:00:00+00:00"
+
+
+@pytest.fixture
+def history(tmp_path):
+    return HistoryStore(tmp_path / "h.sqlite")
+
+
+def test_an_alert_is_stored_once_per_key(history):
+    first = history.add_alert(A, 2, T0)
+    assert first is not None and history.add_alert(A, 2, T0) is None
+    rows = history.alerts()
+    assert len(rows) == 1 and rows[0]["state"] == "waiting" and rows[0]["priority"] == 2 and rows[0]["coupon_id"] == 7
+
+
+def test_delivery_and_failure_are_recorded(history):
+    a = history.add_alert(A, 2, T0)
+    b = history.add_alert({**A, "key": "paid:8"}, 2, T0)
+    history.mark_alert(a, error="ConnectionRefusedError")
+    assert [r["id"] for r in history.undelivered_alerts()] == [a, b]
+    history.mark_alert(a, delivered_at=T0)
+    history.mark_alert(b, failed=True, error="ConnectionRefusedError")
+    assert history.undelivered_alerts() == []
+    assert {r["id"]: r["state"] for r in history.alerts()} == {a: "delivered", b: "failed"}
+
+
+def test_alert_settings_are_kept(history):
+    assert history.alert_settings() is None
+    history.set_alert_settings({"budget": 15.0})
+    assert HistoryStore(history.path).alert_settings() == {"budget": 15.0}

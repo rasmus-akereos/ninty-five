@@ -142,6 +142,19 @@ CREATE TABLE IF NOT EXISTS tips_results (  -- finished Tips coupons from Danske 
     matches TEXT NOT NULL,         -- JSON: home, away, signs, crowd, trend, win (index, -1 none)
     imported_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS alerts (  -- alerts decided by the app (alerts.py)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL UNIQUE,      -- what the alert is about, e.g. paid:<coupon id>; never stored twice
+    kind TEXT NOT NULL,            -- hedge | worth_playing | new_coupons | all_right | paid | trouble | test
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    coupon_id INTEGER,             -- the played coupon it links to, if any
+    priority INTEGER NOT NULL,     -- ntfy's 1-5, fixed when the alert was raised
+    created_at TEXT NOT NULL,
+    delivered_at TEXT,             -- when ntfy took it
+    failed INTEGER NOT NULL DEFAULT 0,  -- 1: given up after an hour of trying
+    last_error TEXT                -- why the latest send failed
+);
 CREATE TABLE IF NOT EXISTS odds_api_calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     at TEXT NOT NULL,
@@ -588,6 +601,49 @@ class HistoryStore:
         with self._conn() as c:
             rows = c.execute("SELECT * FROM tips_results ORDER BY closes DESC").fetchall()
         return [{**dict(r), "prizes": json.loads(r["prizes"]), "matches": json.loads(r["matches"])} for r in rows]
+
+    # ------------------------------------------------------------ alerts
+    @staticmethod
+    def _alert_row(r) -> dict:
+        d = dict(r)
+        d["state"] = "delivered" if d["delivered_at"] else "failed" if d["failed"] else "waiting"
+        return d
+
+    def add_alert(self, alert: dict, priority: int, at: str) -> int | None:
+        """Store an alert; None when one with its key is already stored."""
+        with self._conn() as c:
+            cur = c.execute(
+                """INSERT OR IGNORE INTO alerts (key, kind, title, body, coupon_id, priority, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (alert["key"], alert["kind"], alert["title"], alert["body"], alert.get("coupon_id"), priority, at))
+            return cur.lastrowid if cur.rowcount == 1 else None
+
+    def alerts(self, limit: int = 30) -> list[dict]:
+        with self._conn() as c:
+            rows = c.execute("SELECT * FROM alerts ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [self._alert_row(r) for r in rows]
+
+    def undelivered_alerts(self) -> list[dict]:
+        """Alerts still to send: not delivered and not given up, oldest first."""
+        with self._conn() as c:
+            rows = c.execute("SELECT * FROM alerts WHERE delivered_at IS NULL AND failed = 0 ORDER BY id").fetchall()
+        return [self._alert_row(r) for r in rows]
+
+    def mark_alert(self, alert_id: int, delivered_at: str | None = None, failed: bool = False,
+                   error: str | None = None) -> None:
+        with self._conn() as c:
+            c.execute("""UPDATE alerts SET delivered_at = COALESCE(?, delivered_at), failed = ?,
+                         last_error = ? WHERE id = ?""", (delivered_at, int(failed), error, alert_id))
+
+    def alert_settings(self) -> dict | None:
+        with self._conn() as c:
+            r = c.execute("SELECT value FROM meta WHERE key = 'alert_settings'").fetchone()
+        return json.loads(r["value"]) if r else None
+
+    def set_alert_settings(self, s: dict) -> None:
+        with self._conn() as c:
+            c.execute("INSERT INTO meta (key, value) VALUES ('alert_settings', ?) "
+                      "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (json.dumps(s),))
 
     def log_odds_api(self, at: str, sport: str, cost: int, remaining: int | None) -> None:
         with self._conn() as c:
