@@ -8,6 +8,7 @@ import pytest
 
 from ninety_five import alerts
 
+REAL_POST = alerts._post  # conftest replaces alerts._post in every test
 UTC = lambda s: pd.Timestamp(s, tz="UTC")
 COUPON = {"id": 7, "game": "Tips 4", "name": "Formiddagstips", "coupon": ["1", "X2", "1", "2"], "cost": 10.0}
 
@@ -143,7 +144,7 @@ def test_the_request_body_is_utf8_json(monkeypatch):
         return Resp()
 
     monkeypatch.setattr(alerts.urllib.request, "urlopen", fake_urlopen)
-    alerts._post("http://127.0.0.1:2586", {"topic": "t", "title": "Århus", "message": "1,240 kr."})
+    REAL_POST("http://127.0.0.1:2586", {"topic": "t", "title": "Århus", "message": "1,240 kr."})
     assert json.loads(seen["body"].decode("utf-8")) == {"topic": "t", "title": "Århus", "message": "1,240 kr."}
     assert seen["type"] == "application/json" and seen["timeout"] == 10
 
@@ -167,7 +168,9 @@ def test_without_ntfy_alerts_are_stored_and_wait(history, no_ntfy):
     assert history.alerts()[0]["state"] == "waiting"
 
 
-@pytest.mark.parametrize("url", ["http://127.0.0.1:2586", "http://127.0.0.1:2586/", "ninety-five", "ftp://x/y"])
+@pytest.mark.parametrize("url", ["http://127.0.0.1:2586", "http://127.0.0.1:2586/", "ninety-five", "ftp://x/y",
+                                 "http://[::1/topic", "http://127.0.0.1:abc/t", "http://:2586/t",
+                                 "http://127.0.0.1:2586/ninety five", "http://127.0.0.1:2586/a/b"])
 def test_a_wrong_address_sends_nothing_and_says_so(history, monkeypatch, url):
     monkeypatch.setenv("NINETY_FIVE_NTFY_URL", url)
     monkeypatch.setattr(alerts, "_post", lambda server, payload: pytest.fail("sent to a wrong address"))
@@ -211,3 +214,28 @@ def test_the_timer_is_off_in_tests_and_delivers_when_on(history, ntfy, monkeypat
         time.sleep(0.01)
     stop.set(); t.join(1)
     assert len(ntfy) == 1
+
+
+def test_no_test_reaches_ntfy_unless_it_sets_it_up(history):
+    """conftest: no address from the environment or .env, and a send fails loudly."""
+    assert alerts.config()["server"] is None
+    with pytest.raises(AssertionError):
+        alerts._post("http://127.0.0.1:9", {"topic": "t"})
+
+
+def test_two_deliveries_at_once_send_an_alert_once(history, ntfy, monkeypatch):
+    sending, sent = threading.Event(), []
+
+    def slow(server, payload):
+        sending.set()
+        time.sleep(0.2)
+        sent.append(payload)
+
+    monkeypatch.setattr(alerts, "_post", slow)
+    history.add_alert(A, 2, T0)
+    first = threading.Thread(target=alerts.deliver, args=(history, UTC("2026-12-07 12:00")))
+    first.start()
+    assert sending.wait(2)
+    alerts.deliver(history, UTC("2026-12-07 12:00"))   # while the first is still sending
+    first.join(2)
+    assert len(sent) == 1 and history.alerts()[0]["state"] == "delivered"

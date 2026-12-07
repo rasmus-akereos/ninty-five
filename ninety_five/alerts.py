@@ -47,6 +47,8 @@ ALWAYS_QUIET = ("paid", "trouble")
 RETRY_FOR = pd.Timedelta(hours=1)      # a send that keeps failing is given up after this
 NTFY_URL, PUBLIC_URL = "NINETY_FIVE_NTFY_URL", "NINETY_FIVE_PUBLIC_URL"
 log = logging.getLogger("ninety_five")
+_TOPIC = re.compile(r"^[-_A-Za-z0-9]{1,64}$")
+_sending = threading.Lock()            # one delivery at a time: two at once would send an alert twice
 _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -168,9 +170,14 @@ def config() -> dict:
     raw = _env(NTFY_URL)
     if not raw:
         return {"server": None, "topic": None, "public": public, "problem": None}
-    u = urllib.parse.urlsplit(raw)
-    topic = u.path.strip("/")
-    if u.scheme not in ("http", "https") or not u.netloc or not topic or "/" in topic:
+    try:
+        u = urllib.parse.urlsplit(raw)
+        topic = u.path.strip("/")
+        # .port raises on a port that isn't a number; ntfy's topics are letters, digits, - and _.
+        ok = u.scheme in ("http", "https") and bool(u.hostname) and u.port != 0 and bool(_TOPIC.match(topic))
+    except ValueError:
+        ok = False
+    if not ok:
         return {"server": None, "topic": None, "public": public,
                 "problem": f"{NTFY_URL} should look like http://127.0.0.1:2586/ninety-five"}
     return {"server": f"{u.scheme}://{u.netloc}", "topic": topic, "public": public, "problem": None}
@@ -201,18 +208,25 @@ def deliver(history, now: pd.Timestamp) -> int:
         cfg = config()
         if not cfg["server"]:
             return 0
-        for a in history.undelivered_alerts():
-            try:
-                _post(cfg["server"], payload(a, cfg))
-            except Exception as exc:
-                gave_up = now - pd.Timestamp(a["created_at"]) > RETRY_FOR
-                history.mark_alert(a["id"], failed=gave_up, error=type(exc).__name__)
-                log.warning("alert %s not sent (%s)%s", a["key"], type(exc).__name__, ": given up" if gave_up else "")
-                continue
-            history.mark_alert(a["id"], delivered_at=now.isoformat(timespec="seconds"))
-            sent += 1
+        with _sending:
+            sent = _deliver(history, now, cfg)
     except Exception as exc:
         log.warning("alerts could not be sent: %s", exc)
+    return sent
+
+
+def _deliver(history, now: pd.Timestamp, cfg: dict) -> int:
+    sent = 0
+    for a in history.undelivered_alerts():
+        try:
+            _post(cfg["server"], payload(a, cfg))
+        except Exception as exc:
+            gave_up = now - pd.Timestamp(a["created_at"]) > RETRY_FOR
+            history.mark_alert(a["id"], failed=gave_up, error=type(exc).__name__)
+            log.warning("alert %s not sent (%s)%s", a["key"], type(exc).__name__, ": given up" if gave_up else "")
+            continue
+        history.mark_alert(a["id"], delivered_at=now.isoformat(timespec="seconds"))
+        sent += 1
     return sent
 
 

@@ -2025,8 +2025,10 @@ async function loadTipsAlerts(force) {
       <div class="setrow"><label class="check"><input type="checkbox" id="alert-kind-paid"${s.kinds.paid ? " checked" : ""}> A played coupon paid</label>
         <button class="small" id="alert-test">Send a test alert</button></div>
     </details>`;
+  // A saved setting is already what the box shows: redrawing it would take
+  // the cursor out of a time that is still being typed. Only a refusal redraws.
   const save = async patch => {
-    try { await api("/api/alerts/settings", { method: "PUT", body: JSON.stringify(patch) }); tipsAlertsNote = ""; }
+    try { await api("/api/alerts/settings", { method: "PUT", body: JSON.stringify(patch) }); if (!tipsAlertsNote) return; tipsAlertsNote = ""; }
     catch (e) { tipsAlertsNote = e.message; }
     loadTipsAlerts(true);
   };

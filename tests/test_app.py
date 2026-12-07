@@ -711,3 +711,10 @@ def test_without_ntfy_the_page_is_told(client, monkeypatch, tmp_path):
     monkeypatch.setattr("ninety_five.fixtures.ENV_FILE", tmp_path / "no.env")
     assert client.get("/api/alerts").json()["delivery"] == {"configured": False, "problem": None}
     assert client.post("/api/alerts/test").json()["alert"]["state"] == "waiting"
+
+
+def test_a_wrong_ntfy_address_is_told_to_the_page(client, monkeypatch):
+    monkeypatch.setenv("NINETY_FIVE_NTFY_URL", "http://[::1/ninety-five")
+    r = client.get("/api/alerts")
+    assert r.status_code == 200
+    assert r.json()["delivery"]["configured"] is False and "NINETY_FIVE_NTFY_URL" in r.json()["delivery"]["problem"]

@@ -48,3 +48,20 @@ def imports_in_tmp(tmp_path, monkeypatch):
     from ninety_five import import_odds
 
     monkeypatch.setattr(import_odds, "IMPORT_DIR", tmp_path / "imports")
+
+
+@pytest.fixture(autouse=True)
+def offline_alerts(tmp_path, monkeypatch):
+    """Tests never send an alert: no ntfy address from the environment or the
+    project's .env unless a test sets one, and a send that isn't replaced
+    fails loudly."""
+    from ninety_five import alerts, fixtures
+
+    monkeypatch.delenv("NINETY_FIVE_NTFY_URL", raising=False)
+    monkeypatch.delenv("NINETY_FIVE_PUBLIC_URL", raising=False)
+    monkeypatch.setattr(fixtures, "ENV_FILE", tmp_path / "no.env")
+
+    def no_network(server, payload):
+        raise AssertionError("test tried to send an alert to ntfy")
+
+    monkeypatch.setattr(alerts, "_post", no_network)
