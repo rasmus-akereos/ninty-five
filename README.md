@@ -211,6 +211,7 @@ seconds if it crashes. The daily 07:00 fetch runs inside it as before.
     systemctl --user stop ninety-five          # stop it (e.g. to run it by hand)
 
 To use it from your phone, see [docs/phone-access.md](docs/phone-access.md).
+For alerts on the phone and the laptop, see [docs/notifications.md](docs/notifications.md).
 
 ## Statistics and tuning
 

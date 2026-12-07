@@ -1,0 +1,26 @@
+# ntfy on the PC that runs ninety-five: passes the app's alerts on to the
+# phone and the laptop (docs/notifications.md). Goes in /etc/ntfy/server.yml.
+
+# The address the phone and the laptop use: the PC's tailnet name with the
+# port `tailscale serve` publishes ntfy on. Replace <your-tailnet>.
+base-url: "https://vonneumann.<your-tailnet>.ts.net:8443"
+
+# Only this PC can reach ntfy directly. `tailscale serve` passes it on to the
+# user's own signed-in devices and nobody else; ntfy is never opened to the
+# internet, so it has no accounts (without them every device that can reach
+# it may read and write, which here is only the user's own).
+listen-http: "127.0.0.1:2586"
+
+# Requests arrive through `tailscale serve`: take the device's address from
+# the forwarded header, so ntfy's limits count per device.
+behind-proxy: true
+
+# Keep alerts for 12 hours on disk, so a phone that was offline (or a PC that
+# restarted) still gets what it missed.
+cache-file: "/var/cache/ntfy/cache.db"
+cache-duration: "12h"
+
+# Deliberately not set:
+# - web-push-*: web push sends each alert through the browser maker's push
+#   service. Without it the laptop is alerted while the ntfy tab is open.
+# - upstream-base-url: only iPhones need it (it pings ntfy.sh to wake them).
