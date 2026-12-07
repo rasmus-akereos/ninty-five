@@ -18,10 +18,17 @@ alerts are still decided, stored and listed on the page; they just wait.
 
 from __future__ import annotations
 
+import json
+import logging
+import os
 import re
+import urllib.parse
+import urllib.request
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+
+from . import fixtures
 
 TZ = ZoneInfo("Europe/Copenhagen")
 KINDS = ("hedge", "worth_playing", "new_coupons", "all_right", "paid", "trouble", "test")
@@ -36,6 +43,9 @@ DEFAULTS: dict = {
 }
 QUIET, NORMAL, LOUD = 2, 3, 4          # ntfy priorities: 2 has no sound or vibration
 ALWAYS_QUIET = ("paid", "trouble")
+RETRY_FOR = pd.Timedelta(hours=1)      # a send that keeps failing is given up after this
+NTFY_URL, PUBLIC_URL = "NINETY_FIVE_NTFY_URL", "NINETY_FIVE_PUBLIC_URL"
+log = logging.getLogger("ninety_five")
 _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -133,3 +143,92 @@ def test_alert(at: pd.Timestamp) -> dict:
     """An alert that only proves the phone and the laptop are reached."""
     return {"key": f"test:{at.isoformat(timespec='seconds')}", "kind": "test", "title": "ninety-five: test alert",
             "body": "If you can read this on the phone and the laptop, alerts work.", "coupon_id": None}
+
+
+# ----------------------------------------------------------------- sending
+def _env(name: str) -> str | None:
+    """A setting from the environment, else from the project's .env."""
+    if os.environ.get(name):
+        return os.environ[name].strip()
+    if fixtures.ENV_FILE.exists():
+        for line in fixtures.ENV_FILE.read_text().splitlines():
+            k, _, v = line.partition("=")
+            if k.strip() == name and v.strip():
+                return v.strip().strip('"').strip("'")
+    return None
+
+
+def config() -> dict:
+    """Where alerts go: the ntfy server and topic (NINETY_FIVE_NTFY_URL is
+    the server's address with the topic as the last part of the path) and
+    the app's own address for links. `problem` says what is wrong with an
+    address that is set but can't be used."""
+    public = (_env(PUBLIC_URL) or "").rstrip("/") or None
+    raw = _env(NTFY_URL)
+    if not raw:
+        return {"server": None, "topic": None, "public": public, "problem": None}
+    u = urllib.parse.urlsplit(raw)
+    topic = u.path.strip("/")
+    if u.scheme not in ("http", "https") or not u.netloc or not topic or "/" in topic:
+        return {"server": None, "topic": None, "public": public,
+                "problem": f"{NTFY_URL} should look like http://127.0.0.1:2586/ninety-five"}
+    return {"server": f"{u.scheme}://{u.netloc}", "topic": topic, "public": public, "problem": None}
+
+
+def _post(server: str, payload: dict) -> None:
+    """Hand one message to ntfy (its JSON form, so Danish letters need no
+    header encoding). Raises when ntfy doesn't take it."""
+    req = urllib.request.Request(server, data=json.dumps(payload).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        if not 200 <= resp.status < 300:
+            raise OSError(f"ntfy answered {resp.status}")
+
+
+def payload(alert: dict, cfg: dict) -> dict:
+    out = {"topic": cfg["topic"], "title": alert["title"], "message": alert["body"], "priority": alert["priority"]}
+    if cfg["public"]:
+        out["click"] = f"{cfg['public']}/#tips-coupon={alert['coupon_id']}" if alert.get("coupon_id") else cfg["public"]
+    return out
+
+
+def deliver(history, now: pd.Timestamp) -> int:
+    """Send every alert still waiting; returns how many ntfy took. A send
+    that fails is tried again at the next call, for an hour. Never raises."""
+    sent = 0
+    try:
+        cfg = config()
+        if not cfg["server"]:
+            return 0
+        for a in history.undelivered_alerts():
+            try:
+                _post(cfg["server"], payload(a, cfg))
+            except Exception as exc:
+                gave_up = now - pd.Timestamp(a["created_at"]) > RETRY_FOR
+                history.mark_alert(a["id"], failed=gave_up, error=type(exc).__name__)
+                log.warning("alert %s not sent (%s)%s", a["key"], type(exc).__name__, ": given up" if gave_up else "")
+                continue
+            history.mark_alert(a["id"], delivered_at=now.isoformat(timespec="seconds"))
+            sent += 1
+    except Exception as exc:
+        log.warning("alerts could not be sent: %s", exc)
+    return sent
+
+
+def raise_alert(history, alert: dict | None, now: pd.Timestamp) -> int | None:
+    """Store an alert and send it. None when there is nothing to raise: no
+    alert, its kind switched off, or one with its key raised before. Never
+    raises: an alert must not break what caused it."""
+    if alert is None:
+        return None
+    try:
+        s = settings(history.alert_settings())
+        if not s["kinds"].get(alert["kind"], True):
+            return None
+        new_id = history.add_alert(alert, priority(alert["kind"], now, s), now.isoformat(timespec="seconds"))
+    except Exception as exc:
+        log.warning("alert %s could not be stored: %s", alert.get("key"), exc)
+        return None
+    if new_id is not None:
+        deliver(history, now)
+    return new_id

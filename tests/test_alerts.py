@@ -100,3 +100,100 @@ def test_alert_settings_are_kept(history):
     assert history.alert_settings() is None
     history.set_alert_settings({"budget": 15.0})
     assert HistoryStore(history.path).alert_settings() == {"budget": 15.0}
+
+
+@pytest.fixture
+def ntfy(monkeypatch):
+    """ntfy configured, with sends collected instead of made."""
+    sent = []
+    monkeypatch.setenv("NINETY_FIVE_NTFY_URL", "http://127.0.0.1:2586/ninety-five/")
+    monkeypatch.setenv("NINETY_FIVE_PUBLIC_URL", "https://pc.example.ts.net/")
+    monkeypatch.setattr(alerts, "_post", lambda server, payload: sent.append((server, payload)))
+    return sent
+
+
+@pytest.fixture
+def no_ntfy(monkeypatch, tmp_path):
+    monkeypatch.delenv("NINETY_FIVE_NTFY_URL", raising=False)
+    monkeypatch.delenv("NINETY_FIVE_PUBLIC_URL", raising=False)
+    monkeypatch.setattr("ninety_five.fixtures.ENV_FILE", tmp_path / "no.env")
+    monkeypatch.setattr(alerts, "_post", lambda server, payload: pytest.fail("sent without ntfy set up"))
+
+
+def test_an_alert_is_sent_as_json_with_a_link_to_the_coupon(history, ntfy):
+    a = {**A, "title": "Nattens kampe · Århus Tips 4: paid"}
+    assert alerts.raise_alert(history, a, UTC("2026-12-07 12:00")) is not None
+    assert ntfy == [("http://127.0.0.1:2586", {
+        "topic": "ninety-five", "title": "Nattens kampe · Århus Tips 4: paid", "message": "All 4 right. Paid 1,240 kr.",
+        "priority": 2, "click": "https://pc.example.ts.net/#tips-coupon=7"})]
+    assert history.alerts()[0]["state"] == "delivered"
+
+
+def test_the_request_body_is_utf8_json(monkeypatch):
+    seen = {}
+
+    class Resp:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b"{}"
+
+    def fake_urlopen(req, timeout):
+        seen.update(body=req.data, type=req.get_header("Content-type"), timeout=timeout)
+        return Resp()
+
+    monkeypatch.setattr(alerts.urllib.request, "urlopen", fake_urlopen)
+    alerts._post("http://127.0.0.1:2586", {"topic": "t", "title": "Århus", "message": "1,240 kr."})
+    assert json.loads(seen["body"].decode("utf-8")) == {"topic": "t", "title": "Århus", "message": "1,240 kr."}
+    assert seen["type"] == "application/json" and seen["timeout"] == 10
+
+
+def test_the_same_thing_is_not_sent_twice(history, ntfy):
+    alerts.raise_alert(history, A, UTC("2026-12-07 12:00"))
+    assert alerts.raise_alert(history, A, UTC("2026-12-07 12:05")) is None
+    assert len(ntfy) == 1
+
+
+def test_a_kind_switched_off_is_neither_stored_nor_sent(history, ntfy):
+    history.set_alert_settings({"kinds": {"paid": False}})
+    assert alerts.raise_alert(history, A, UTC("2026-12-07 12:00")) is None
+    assert ntfy == [] and history.alerts() == []
+    assert alerts.raise_alert(history, alerts.test_alert(UTC("2026-12-07 12:00")), UTC("2026-12-07 12:00")) is not None
+
+
+def test_without_ntfy_alerts_are_stored_and_wait(history, no_ntfy):
+    assert alerts.config() == {"server": None, "topic": None, "public": None, "problem": None}
+    assert alerts.raise_alert(history, A, UTC("2026-12-07 12:00")) is not None
+    assert history.alerts()[0]["state"] == "waiting"
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:2586", "http://127.0.0.1:2586/", "ninety-five", "ftp://x/y"])
+def test_a_wrong_address_sends_nothing_and_says_so(history, monkeypatch, url):
+    monkeypatch.setenv("NINETY_FIVE_NTFY_URL", url)
+    monkeypatch.setattr(alerts, "_post", lambda server, payload: pytest.fail("sent to a wrong address"))
+    cfg = alerts.config()
+    assert cfg["server"] is None and "NINETY_FIVE_NTFY_URL" in cfg["problem"]
+    assert alerts.raise_alert(history, A, UTC("2026-12-07 12:00")) is not None  # stored, waiting
+
+
+def test_a_failed_send_is_retried_for_an_hour_then_given_up(history, ntfy, monkeypatch):
+    def down(server, payload):
+        raise ConnectionRefusedError()
+    monkeypatch.setattr(alerts, "_post", down)
+    alerts.raise_alert(history, A, UTC("2026-12-07 12:00"))          # never raises
+    assert history.alerts()[0]["state"] == "waiting" and history.alerts()[0]["last_error"] == "ConnectionRefusedError"
+    assert alerts.deliver(history, UTC("2026-12-07 12:30")) == 0
+    assert history.alerts()[0]["state"] == "waiting"
+    monkeypatch.setattr(alerts, "_post", lambda server, payload: ntfy.append(payload))
+    assert alerts.deliver(history, UTC("2026-12-07 12:35")) == 1 and history.alerts()[0]["state"] == "delivered"
+
+
+def test_an_alert_that_can_not_be_sent_for_an_hour_is_marked_not_delivered(history, ntfy, monkeypatch):
+    def down(server, payload):
+        raise ConnectionRefusedError()
+    monkeypatch.setattr(alerts, "_post", down)
+    alerts.raise_alert(history, A, UTC("2026-12-07 13:00"))
+    alerts.deliver(history, UTC("2026-12-07 13:59"))
+    assert history.alerts()[0]["state"] == "waiting"
+    alerts.deliver(history, UTC("2026-12-07 14:01"))
+    assert history.alerts()[0]["state"] == "failed" and history.undelivered_alerts() == []
