@@ -13,6 +13,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27"]
+watch = ["playwright>=1.40"]   # ninety-five watch (docs/watcher.md); drives the installed Chrome
 
 [project.scripts]
 ninety-five = "ninety_five.cli:main"

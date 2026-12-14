@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 
 import numpy as np
 import pandas as pd
@@ -128,6 +129,12 @@ def print_uefa_names() -> None:
         print("warning:", w)
 
 
+def _playwright_installed() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("playwright") is not None
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="ninety-five")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -149,6 +156,7 @@ def main() -> None:
     v.add_argument("--start", default="2024-08-01")
     v.add_argument("--uefa", action="store_true", help="validate the Europa/Conference League model instead")
     sub.add_parser("uefa-names", help="list how the UEFA model matched every European club")
+    sub.add_parser("watch", help="read Danske Spil's Tips pages by itself and hand them to the running app (docs/watcher.md)")
     args = p.parse_args()
 
     if args.cmd == "serve":
@@ -170,6 +178,16 @@ def main() -> None:
         run_validation(args.country or ["ENG", "GER", "ESP", "ITA", "FRA", "DEN"], args.start)
     elif args.cmd == "uefa-names":
         print_uefa_names()
+    elif args.cmd == "watch":
+        if not _playwright_installed():
+            print("The watcher needs Playwright. Install the watcher's extra: pip install -e '.[watch]'", file=sys.stderr)
+            raise SystemExit(1)
+        import logging
+
+        from . import watch
+
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+        watch.main()
 
 
 if __name__ == "__main__":

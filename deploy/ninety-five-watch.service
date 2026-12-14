@@ -1,0 +1,14 @@
+[Unit]
+Description=ninety-five watcher: reads Danske Spil's Tips pages for the app (docs/watcher.md)
+After=ninety-five.service
+Wants=ninety-five.service
+
+[Service]
+WorkingDirectory=%h/code/ninety-five
+ExecStart=%h/code/ninety-five/.venv/bin/ninety-five watch
+Restart=on-failure
+RestartSec=30
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

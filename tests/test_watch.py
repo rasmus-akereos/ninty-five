@@ -181,3 +181,29 @@ def test_the_crowd_switch_is_turned_on(chrome_page):
 def test_no_switch_on_the_page(chrome_page):
     chrome_page.set_content("<main>Kampe</main>")
     assert watch.switch_crowd_on(chrome_page) is False
+
+
+# ----------------------------------------------------------------- command
+def test_the_watch_command_runs_the_watcher(monkeypatch):
+    import sys
+
+    from ninety_five import cli
+
+    called = []
+    monkeypatch.setattr(sys, "argv", ["ninety-five", "watch"])
+    monkeypatch.setattr(watch, "main", lambda: called.append(True))
+    monkeypatch.setattr(cli, "_playwright_installed", lambda: True)
+    cli.main()
+    assert called == [True]
+
+
+def test_the_watch_command_says_how_to_install_playwright(monkeypatch, capsys):
+    import sys
+
+    from ninety_five import cli
+
+    monkeypatch.setattr(sys, "argv", ["ninety-five", "watch"])
+    monkeypatch.setattr(cli, "_playwright_installed", lambda: False)
+    with pytest.raises(SystemExit) as e:
+        cli.main()
+    assert e.value.code == 1 and "pip install -e '.[watch]'" in capsys.readouterr().err
