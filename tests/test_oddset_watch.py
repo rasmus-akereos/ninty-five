@@ -32,3 +32,144 @@ def test_tie_tries_every_split():
     assert oddset_watch.tie("nottingham-forest-everton", board)["key"] == "fd:1"
     assert oddset_watch.tie("hull-tottenham", board)["key"] == "fd:2"
     assert oddset_watch.tie("chelsea-aston-villa", board) is None
+
+
+# ------------------------------------------------------------ reading list
+import pandas as pd
+import pytest
+
+from ninety_five import tips_watch
+from ninety_five.history import HistoryStore
+
+TZ = tips_watch.TZ
+PL = "https://danskespil.dk/oddset/sports/competition/14853/fodbold/england/england-premier-league/matches"
+HULL = "https://danskespil.dk/oddset/sports/event/10552396/fodbold/england/england-premier-league/hull-tottenham"
+
+
+def local(s: str) -> pd.Timestamp:
+    return pd.Timestamp(s, tz=TZ).tz_convert("UTC")
+
+
+def _row(key, home, away, kickoff, competition="England"):
+    return {"key": key, "dataset": "EUROPE", "match_id": 1, "kickoff": kickoff.isoformat(), "competition": competition,
+            "detail": "", "stage": "", "home": home, "away": away, "neutral": False, "rated": True,
+            "xg": [1.2, 1.0], "data_matches": [100, 100], "leagues": ["", ""], "model_as_of": "2026-12-01",
+            "probabilities": {"1": 0.4, "X": 0.3, "2": 0.3}, "form": {"home": [], "away": []}}
+
+
+@pytest.fixture
+def h(tmp_path):
+    return HistoryStore(tmp_path / "h.db")
+
+
+def _links(name):
+    return json.loads((DATA / name).read_text())
+
+
+def _tied(h, now, kickoff="2026-12-20 17:30"):
+    """Hull–Tottenham on the board, its league page read and tied."""
+    h.save_board([_row("fd:2", "Hull", "Tottenham", local(kickoff))], "t")
+    oddset_watch.take_competitions(h, [{"href": x, "text": ""} for x in _links("danskespil_oddset_competitions.json")], now)
+    oddset_watch.take_league(h, "England", _links("danskespil_oddset_premier_league.json"), now)
+
+
+def _match_items(plan):
+    return [i for i in plan if i["kind"] == "match"]
+
+
+def test_competitions_then_league_then_matches(h):
+    now = local("2026-12-19 07:30")
+    h.save_board([_row("fd:2", "Hull", "Tottenham", local("2026-12-20 17:30"))], "t")
+    h.save_sharp("fd:2", local("2026-12-19 07:10").isoformat(), {"1": {"odds": 4.0, "book": "pinnacle"}})
+    assert oddset_watch.reading_list(h, now) == [{"kind": "competitions", "url": oddset_watch.COMPETITIONS_URL}]
+    oddset_watch.take_competitions(h, [{"href": x, "text": ""} for x in _links("danskespil_oddset_competitions.json")], now)
+    assert oddset_watch.reading_list(h, now) == [{"kind": "league", "competition": "England", "url": PL}]
+    r = oddset_watch.take_league(h, "England", _links("danskespil_oddset_premier_league.json"), now)
+    assert r["tied"] == 1
+    assert oddset_watch.reading_list(h, now) == [{"kind": "match", "match_key": "fd:2", "slot": "morning", "url": HULL}]
+
+
+def test_league_pages_every_six_hours_only_in_hours(h):
+    now = local("2026-12-19 07:30")
+    _tied(h, now)
+    later = [i["kind"] for i in oddset_watch.reading_list(h, local("2026-12-19 13:00"))]
+    assert "league" not in later and "competitions" not in later
+    assert "league" in [i["kind"] for i in oddset_watch.reading_list(h, local("2026-12-19 13:31"))]
+    assert "league" not in [i["kind"] for i in oddset_watch.reading_list(h, local("2026-12-19 23:10"))]
+
+
+def test_morning_waits_for_todays_pinnacle_until_nine(h):
+    now = local("2026-12-19 07:30")
+    _tied(h, now)
+    h.save_sharp("fd:2", local("2026-12-18 07:10").isoformat(), {"1": {"odds": 4.0, "book": "pinnacle"}})
+    assert _match_items(oddset_watch.reading_list(h, local("2026-12-19 08:00"))) == []
+    assert _match_items(oddset_watch.reading_list(h, local("2026-12-19 09:00")))[0]["slot"] == "morning"
+
+
+def test_three_and_one_hour_slots(h):
+    now = local("2026-12-20 06:40")
+    _tied(h, now)
+    h.mark_oddset_read("fd:2", "morning", "2026-12-20", now.isoformat())
+    slot = lambda t: [i["slot"] for i in _match_items(oddset_watch.reading_list(h, local(t)))]
+    assert slot("2026-12-20 14:09") == []
+    assert slot("2026-12-20 14:10") == ["3h"] and slot("2026-12-20 14:50") == ["3h"]
+    assert slot("2026-12-20 15:30") == []
+    assert slot("2026-12-20 16:10") == ["1h"] and slot("2026-12-20 16:51") == []
+    oddset_watch.take_match(h, "fd:2", "1h", "", "", local("2026-12-20 16:15"), lambda m, o: [])
+    assert slot("2026-12-20 16:20") == []
+
+
+def test_no_read_after_kickoff(h):
+    now = local("2026-12-20 07:30")
+    _tied(h, now, kickoff="2026-12-20 17:30")
+    assert _match_items(oddset_watch.reading_list(h, local("2026-12-20 17:31"))) == []
+
+
+def test_at_most_six_matches_per_round_soonest_first(h):
+    now = local("2026-12-19 09:30")
+    rows = [_row(f"fd:{i}", "Hull", "Tottenham", local("2026-12-20 12:00") + pd.Timedelta(hours=i)) for i in range(10)]
+    h.save_board(rows, "t")
+    h.save_oddset_events([{"match_key": f"fd:{i}", "event_id": str(i), "url": f"{HULL}/{i}", "league": "x"}
+                          for i in range(10)], "t")
+    items = _match_items(oddset_watch.reading_list(h, now))
+    assert [i["match_key"] for i in items] == [f"fd:{i}" for i in range(6)]
+
+
+def test_match_page_of_other_teams_stores_nothing(h):
+    now = local("2026-12-19 09:30")
+    _tied(h, now)
+    text = (DATA / "danskespil_oddset_match_hull_tottenham.txt").read_text()
+    priced = []
+    r = oddset_watch.take_match(h, "fd:2", "morning", text, "Chelsea - Aston Villa | England Premier League Odds", now,
+                                lambda m, o: priced.append(o) or [])
+    assert r["ok"] is False and priced == []
+    r = oddset_watch.take_match(h, "fd:2", "morning", text,
+                                (DATA / "danskespil_oddset_match_hull_tottenham.title").read_text(), now,
+                                lambda m, o: priced.append(o) or [])
+    assert r["ok"] is True and len(priced[0]) == 15
+
+
+def test_resume_keeps_oddset_off(h):
+    now = local("2026-12-19 07:30")
+    oddset_watch.set_off(h, True)
+    tips_watch.pause(h, "x")
+    tips_watch.resume(h)
+    assert tips_watch.state(h)["oddset_off"] is True
+    assert oddset_watch.reading_list(h, now) == []
+
+
+def test_conference_league_never_read(h):
+    now = local("2026-12-19 07:30")
+    h.save_board([_row("fd:9", "A", "B", local("2026-12-20 17:30"), competition="Conference League")], "t")
+    oddset_watch.take_competitions(h, [{"href": x, "text": ""} for x in _links("danskespil_oddset_competitions.json")], now)
+    assert oddset_watch.reading_list(h, now) == []
+
+
+def test_one_odd_match_does_not_pause_the_rest(h):
+    now = local("2026-12-19 09:30")
+    _tied(h, now)
+    for i in range(3):
+        oddset_watch.take_match(h, "fd:2", "morning", "", "", now + pd.Timedelta(minutes=i), lambda m, o: [])
+    st = tips_watch.state(h)
+    assert st["match_fails"]["fd:2"] == 3 and "match" not in st["kind_paused"]
+    assert _match_items(oddset_watch.reading_list(h, local("2026-12-20 14:20"))) == []

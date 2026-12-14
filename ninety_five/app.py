@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import (alerts, fixtures, implied, import_odds, scheduler, service, sharp_odds, stats, tips, tips_results, tips_watch, track, tuning,
+from . import (alerts, fixtures, implied, import_odds, scheduler, service, sharp_odds, stats, oddset_watch, tips, tips_results, tips_watch, track, tuning,
                uefa, us_sports, validate)
 from .model import COMBO_SEP, DixonColes, combo_probability, markets, overlap
 from .history import HistoryStore
@@ -432,8 +432,11 @@ class WatchCouponIn(BaseModel):
 
 
 class WatchFailedIn(BaseModel):
-    kind: str = Field(pattern="^(list|coupon|results)$")
+    kind: str = Field(pattern="^(list|coupon|results|competitions|league|match)$")
     id: int | None = None
+    match_key: str | None = Field(None, max_length=100)
+    slot: str | None = Field(None, pattern="^(morning|3h|1h)$")
+    competition: str | None = Field(None, max_length=100)
     error: str = Field("", max_length=500)
 
 
@@ -448,8 +451,11 @@ def _now() -> pd.Timestamp:
 
 @app.get("/api/watch/plan")
 def watch_plan() -> dict:
-    """What the watcher should read now (tips_watch.PACES)."""
-    return tips_watch.reading_list(history, _now())
+    """What the watcher should read now: the Tips pages (tips_watch.PACES),
+    then the Oddset pages (oddset_watch.PACES)."""
+    now = _now()
+    plan = tips_watch.reading_list(history, now)
+    return {**plan, "items": plan["items"] + oddset_watch.reading_list(history, now)}
 
 
 @app.post("/api/watch/list")
@@ -477,8 +483,62 @@ def watch_results(req: TipsResultsIn) -> dict:
 def watch_failed(req: WatchFailedIn) -> dict:
     """A page the watcher couldn't load, or a reading this app refused."""
     log.warning("watcher could not read %s %s: %s", req.kind, req.id or "", req.error)
-    tips_watch.read_failed(history, req.kind, req.id, _now())
+    if req.kind in oddset_watch.KINDS:
+        oddset_watch.read_failed(history, req.kind, req.match_key, req.slot, req.competition, _now())
+    else:
+        tips_watch.read_failed(history, req.kind, req.id, _now())
     return {"ok": True}
+
+
+class WatchLinksIn(BaseModel):
+    links: list[dict] = Field(max_length=2000)
+
+
+class WatchLeagueIn(WatchLinksIn):
+    competition: str = Field(max_length=100)
+
+
+class WatchMatchIn(BaseModel):
+    match_key: str = Field(max_length=100)
+    slot: str = Field(pattern="^(morning|3h|1h)$")
+    text: str = Field(max_length=100_000)
+    title: str = Field("", max_length=500)
+
+
+class WatchSwitchIn(BaseModel):
+    off: bool
+
+
+@app.post("/api/watch/oddset/competitions")
+def watch_oddset_competitions(req: WatchLinksIn) -> dict:
+    return _watch("competitions", oddset_watch.take_competitions, history, req.links, _now())
+
+
+@app.post("/api/watch/oddset/league")
+def watch_oddset_league(req: WatchLeagueIn) -> dict:
+    if req.competition not in oddset_watch.WANTED:
+        raise HTTPException(404, "Not a league the watcher reads")
+    return _watch("league", oddset_watch.take_league, history, req.competition, req.links, _now())
+
+
+def _price_for_watcher(match: dict, odds: dict) -> list[dict] | None:
+    """The watcher's prices, evaluated and stored as the bookmark import's are."""
+    return None
+
+
+@app.post("/api/watch/oddset/match")
+def watch_oddset_match(req: WatchMatchIn) -> dict:
+    if req.match_key not in history.oddset_events():
+        raise HTTPException(404, "No Oddset page known for this match")
+    r = _watch("match", oddset_watch.take_match, history, req.match_key, req.slot, req.text, req.title, _now(),
+               _price_for_watcher)
+    return {k: v for k, v in r.items() if k != "selections"}
+
+
+@app.post("/api/watch/oddset/switch")
+def watch_oddset_switch(req: WatchSwitchIn) -> dict:
+    oddset_watch.set_off(history, req.off)
+    return _watch_view()
 
 
 @app.post("/api/watch/heartbeat")
@@ -497,7 +557,7 @@ def _watch_view() -> dict:
     today = _now().tz_convert(tips_watch.TZ).normalize().tz_convert("UTC").isoformat(timespec="seconds")
     open_ = [{**{k: v for k, v in o.items() if k != "reading"}, "read": bool(o["reading"])}
              for o in tips_watch.live_open(history, _now(), today)]
-    return {"state": tips_watch.state(history), "open": open_}
+    return {"state": tips_watch.state(history), "open": open_, "oddset": oddset_watch.view(history, _now())}
 
 
 @app.get("/api/watch")

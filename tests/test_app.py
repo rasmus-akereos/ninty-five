@@ -809,3 +809,53 @@ def test_a_reading_that_throws_is_still_stamped(client, monkeypatch):
     client.post("/api/watch/results", json={"coupons": [{"x": 1}]})
     st = client.get("/api/watch").json()["state"]
     assert st["last"]["results"] and st["fails"]["results"] == 1
+
+
+# ------------------------------------------------------------ Oddset watcher
+from pathlib import Path as _Path  # noqa: E402
+
+DATA = _Path(__file__).parent / "data"
+json = _json
+
+def _oddset_board(client, monkeypatch, now="2026-12-19 09:30"):
+    from tests.test_oddset_watch import _row, local
+    monkeypatch.setattr(app_mod, "_now", lambda: local(now))
+    app_mod.history.save_board([_row("fd:2", "Hull", "Tottenham", local("2026-12-20 17:30"))], "t")
+
+
+def test_watch_plan_has_oddset_items(client, monkeypatch):
+    _oddset_board(client, monkeypatch)
+    items = client.get("/api/watch/plan").json()["items"]
+    assert {"kind": "competitions", "url": "https://danskespil.dk/oddset/sport/12/fodbold/matches"} in items
+
+
+def test_watch_oddset_readings_tie_and_take_a_match(client, monkeypatch):
+    _oddset_board(client, monkeypatch)
+    comps = json.loads((DATA / "danskespil_oddset_competitions.json").read_text())
+    assert client.post("/api/watch/oddset/competitions", json={"links": [{"href": c, "text": ""} for c in comps]}).json()["ok"]
+    links = json.loads((DATA / "danskespil_oddset_premier_league.json").read_text())
+    assert client.post("/api/watch/oddset/league", json={"competition": "England", "links": links}).json()["tied"] == 1
+    items = client.get("/api/watch/plan").json()["items"]
+    assert [i["match_key"] for i in items if i["kind"] == "match"] == ["fd:2"]
+    w = client.get("/api/watch").json()["oddset"]
+    assert w == {"off": False, "last": w["last"], "tied_today": 0, "wanted_today": 0, "untied": 20}
+
+
+def test_watch_oddset_match_404_for_untied_key(client, monkeypatch):
+    _oddset_board(client, monkeypatch)
+    r = client.post("/api/watch/oddset/match", json={"match_key": "fd:2", "slot": "morning", "text": "x", "title": ""})
+    assert r.status_code == 404
+
+
+def test_watch_oddset_switch_off_empties_oddset_items(client, monkeypatch):
+    _oddset_board(client, monkeypatch)
+    assert client.post("/api/watch/oddset/switch", json={"off": True}).json()["oddset"]["off"] is True
+    assert [i for i in client.get("/api/watch/plan").json()["items"] if i["kind"] in ("competitions", "league", "match")] == []
+
+
+def test_watch_failed_match_load_keeps_its_slot(client, monkeypatch):
+    _oddset_board(client, monkeypatch)
+    app_mod.history.save_oddset_events([{"match_key": "fd:2", "event_id": "1", "url": "u", "league": "x"}], "t")
+    assert client.post("/api/watch/failed", json={"kind": "match", "match_key": "fd:2", "slot": "morning",
+                                                   "error": "Timeout"}).json()["ok"]
+    assert app_mod.history.oddset_slots_done("2026-12-19") == {("fd:2", "morning")}

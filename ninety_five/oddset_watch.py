@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import re
 
-from . import import_odds
+import pandas as pd
+
+from . import import_odds, tips_watch
 
 BASE = "https://danskespil.dk"
 COMPETITIONS_URL = BASE + "/oddset/sport/12/fodbold/matches"
@@ -69,3 +71,191 @@ def tie(teams: str, board: list[dict]) -> dict | None:
         if m:
             found[m["key"]] = m
     return next(iter(found.values())) if len(found) == 1 else None
+
+
+# ------------------------------------------------------------ what to read
+PACES = {"hours": ("06:30", "23:00"), "league_every_hours": 6, "days_ahead": 3, "morning_from": "07:00",
+         "morning_latest": "09:00", "before": {"3h": 180, "1h": 60}, "window": 20}
+MATCHES_PER_ROUND = 6          # match pages per plan, so a busy morning is spread over several rounds
+KINDS = ("competitions", "league", "match")
+
+
+def _local(now: pd.Timestamp) -> pd.Timestamp:
+    return now.tz_convert(tips_watch.TZ)
+
+
+def _day(now: pd.Timestamp) -> str:
+    return _local(now).strftime("%Y-%m-%d")
+
+
+def _hm(now: pd.Timestamp) -> str:
+    return _local(now).strftime("%H:%M")
+
+
+def _in_hours(now: pd.Timestamp) -> bool:
+    start, end = PACES["hours"]
+    return start <= _hm(now) < end
+
+
+def _upcoming(history, now: pd.Timestamp) -> list[dict]:
+    """Board matches of the wanted leagues kicking off in the next days_ahead days."""
+    end = now + pd.Timedelta(days=PACES["days_ahead"])
+    return [m for m in history.board(days=PACES["days_ahead"] + 1, now=now)
+            if m.get("competition") in WANTED and now < pd.Timestamp(m["kickoff"]) < end]
+
+
+def _league_url(st: dict, competition: str) -> str | None:
+    url = st["oddset_leagues"].get(competition)
+    shortcut = WANTED[competition]["shortcut"]
+    if url is None and shortcut and st["last"].get("competitions"):
+        url = BASE + shortcut
+    return url
+
+
+def _slot(history, m: dict, now: pd.Timestamp, done: set) -> str | None:
+    kickoff = pd.Timestamp(m["kickoff"])
+    window = pd.Timedelta(minutes=PACES["window"])
+    for slot in ("1h", "3h"):
+        at = kickoff - pd.Timedelta(minutes=PACES["before"][slot])
+        if abs(now - at) <= window and (m["key"], slot) not in done:
+            return slot
+    if (m["key"], "morning") in done or _hm(now) < PACES["morning_from"]:
+        return None
+    if _hm(now) >= PACES["morning_latest"]:
+        return "morning"
+    sharp = history.sharp_for(m["key"])
+    fresh = sharp and _day(pd.Timestamp(sharp["fetched_at"])) == _day(now)
+    return "morning" if fresh else None
+
+
+def reading_list(history, now: pd.Timestamp) -> list[dict]:
+    """The Oddset pages the watcher should read now (after the Tips pages)."""
+    st = tips_watch.state(history)
+    if st["paused"] or st["oddset_off"]:
+        return []
+    upcoming = _upcoming(history, now)
+    wanted = sorted({m["competition"] for m in upcoming}, key=list(WANTED).index)
+    items: list[dict] = []
+    every = PACES["league_every_hours"] * 60
+    if _in_hours(now):
+        last = st["last"].get("competitions")
+        never_today = last is None or _day(pd.Timestamp(last)) != _day(now)
+        missing = any(_league_url(st, c) is None for c in wanted)
+        if "competitions" not in st["kind_paused"] and (never_today or (missing and tips_watch._older(last, now, every))):
+            items.append({"kind": "competitions", "url": COMPETITIONS_URL})
+        if "league" not in st["kind_paused"]:
+            for c in wanted:
+                url = _league_url(st, c)
+                if url and tips_watch._older(st["last"].get(f"league:{c}"), now, every):
+                    items.append({"kind": "league", "competition": c, "url": url})
+    if "match" not in st["kind_paused"]:
+        events, done = history.oddset_events(), history.oddset_slots_done(_day(now))
+        due = []
+        for m in upcoming:
+            ev = events.get(m["key"])
+            if ev is None or st["match_fails"].get(m["key"], 0) >= tips_watch.UNREADABLE_LIMIT:
+                continue
+            slot = _slot(history, m, now, done)
+            if slot:
+                due.append({"kind": "match", "match_key": m["key"], "slot": slot, "url": ev["url"]})
+        items += due[:MATCHES_PER_ROUND]
+    return items
+
+
+# ------------------------------------------------------------ readings
+@tips_watch._locked
+def take_competitions(history, links: list[dict], now: pd.Timestamp) -> dict:
+    hrefs = [link.get("href") or "" for link in links]
+    ok = any(_COMPETITION.match(h) for h in hrefs)
+    st = tips_watch.state(history)
+    if ok:
+        st["oddset_leagues"] = league_urls(hrefs)
+        history.set_watcher_state(st)
+    tips_watch.read_done(history, "competitions", ok, now)
+    return {"ok": ok, "leagues": sorted(st["oddset_leagues"])}
+
+
+@tips_watch._locked
+def take_league(history, competition: str, links: list[dict], now: pd.Timestamp) -> dict:
+    """A league page: each match link tied to its board match and kept."""
+    ok = bool(links)
+    st = tips_watch.state(history)
+    st["last"][f"league:{competition}"] = tips_watch._iso(now)
+    tied, untied = [], 0
+    if ok:
+        board = [m for m in history.board(days=PACES["days_ahead"] + 1, now=now) if m.get("competition") == competition]
+        for e in event_links(links, WANTED[competition]["slugs"]):
+            m = tie(e["teams"], board)
+            if m:
+                tied.append({"match_key": m["key"], "event_id": e["event_id"], "url": e["url"], "league": e["league"]})
+            else:
+                untied += 1  # mostly later rounds, not on the board yet
+        st["oddset_untied"][competition] = untied
+    history.set_watcher_state(st)
+    history.save_oddset_events(tied, tips_watch._iso(now))
+    tips_watch.read_done(history, "league", ok, now)
+    return {"ok": ok, "tied": len(tied), "untied": untied}
+
+
+@tips_watch._locked
+def take_match(history, match_key: str, slot: str, text: str, title: str, now: pd.Timestamp, price) -> dict:
+    """A match page. `price(match, odds)` evaluates and stores the prices (the
+    app's own evaluation); a page naming other teams stores nothing."""
+    history.mark_oddset_read(match_key, slot, _day(now), tips_watch._iso(now))
+    match = history.match(match_key)
+    parsed = import_odds.parse_page(text, title) if text else {"home": None, "away": None, "odds": {}}
+    same = bool(match and parsed["home"] and parsed["away"]
+                and import_odds.find_match(parsed["home"], parsed["away"], [{**match, "neutral": bool(match.get("neutral"))}]))
+    ok = same and bool(parsed["odds"])
+    selections = None
+    if ok:
+        selections = price({**match, "neutral": bool(match.get("neutral"))}, parsed["odds"])
+    _match_done(history, match_key, ok, now)
+    return {"ok": ok, "markets": len(parsed["odds"]) if ok else 0, "selections": selections}
+
+
+def _match_done(history, match_key: str, ok: bool, now: pd.Timestamp) -> None:
+    """As tips_watch._coupon_done: a match unreadable three times is no longer
+    read; match pages pause only after three different matches in a row."""
+    st = tips_watch.state(history)
+    st["match_fails"][match_key] = 0 if ok else st["match_fails"].get(match_key, 0) + 1
+    failing = [] if ok else st["match_failing"]
+    new = not ok and match_key not in failing
+    st["match_failing"] = failing + [match_key] if new else failing
+    if not ok and not new:
+        st["last"]["match"] = tips_watch._iso(now)
+    history.set_watcher_state(st)
+    if ok or new:
+        tips_watch.read_done(history, "match", ok, now)
+
+
+@tips_watch._locked
+def read_failed(history, kind: str, match_key: str | None, slot: str | None, competition: str | None,
+                now: pd.Timestamp) -> None:
+    """An Oddset page that didn't load keeps its pace (tips_watch.read_failed)."""
+    if kind == "match" and match_key and slot:
+        history.mark_oddset_read(match_key, slot, _day(now), tips_watch._iso(now))
+    if kind == "league" and competition:
+        st = tips_watch.state(history)
+        st["last"][f"league:{competition}"] = tips_watch._iso(now)
+        history.set_watcher_state(st)
+    done = (lambda: _match_done(history, match_key, False, now)) if kind == "match" and match_key else None
+    tips_watch.read_failed(history, kind, None, now, done=done)
+
+
+@tips_watch._locked
+def set_off(history, off: bool) -> None:
+    st = tips_watch.state(history)
+    st["oddset_off"] = bool(off)
+    history.set_watcher_state(st)
+
+
+def view(history, now: pd.Timestamp) -> dict:
+    """The Oddset part of the Watcher line."""
+    st = tips_watch.state(history)
+    today = [m for m in _upcoming(history, now) if _day(pd.Timestamp(m["kickoff"])) == _day(now)]
+    events = history.oddset_events()
+    lasts = [st["last"].get(k) for k in KINDS if st["last"].get(k)]
+    return {"off": st["oddset_off"], "last": max(lasts) if lasts else None,
+            "tied_today": sum(m["key"] in events for m in today), "wanted_today": len(today),
+            "untied": sum(st["oddset_untied"].values())}

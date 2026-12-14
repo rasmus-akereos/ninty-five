@@ -111,7 +111,8 @@ def _locked(fn):
         with _lock:
             return fn(*args, **kwargs)
     return run
-KIND_NAMES = {"list": "Coupon list", "coupon": "Coupon", "results": "Results"}
+KIND_NAMES = {"list": "Coupon list", "coupon": "Coupon", "results": "Results",
+              "competitions": "Oddset competitions", "league": "Oddset league", "match": "Oddset match"}
 
 
 def _iso(t: pd.Timestamp) -> str:
@@ -121,8 +122,11 @@ def _iso(t: pd.Timestamp) -> str:
 def state(history) -> dict:
     """The watcher's state, with every key there."""
     st = {"paused": False, "reason": None, "heartbeat": None, "last": {}, "fails": {}, "kind_paused": {},
-          "coupon_fails": {}, "silent_alerted_for": None, **history.watcher_state()}
-    st["fails"] = {"list": 0, "coupon": 0, "results": 0, **st["fails"]}
+          "coupon_fails": {}, "silent_alerted_for": None,
+          # the Oddset reading (oddset_watch.py)
+          "oddset_off": False, "oddset_leagues": {}, "oddset_untied": {}, "match_fails": {}, "match_failing": [],
+          **history.watcher_state()}
+    st["fails"] = {**{k: 0 for k in KIND_NAMES}, **st["fails"]}
     return st
 
 
@@ -267,7 +271,7 @@ def _coupon_done(history, open_id: int, ok: bool, now: pd.Timestamp) -> None:
 
 
 @_locked
-def read_failed(history, kind: str, open_id: int | None, now: pd.Timestamp) -> None:
+def read_failed(history, kind: str, open_id: int | None, now: pd.Timestamp, done=None) -> None:
     """A page the watcher couldn't load (timeout, connection reset) or the app
     refused. It keeps its pace, so it isn't retried every round; three
     failures in a row, of any kind, stop all reading and tell the user, since
@@ -281,6 +285,8 @@ def read_failed(history, kind: str, open_id: int | None, now: pd.Timestamp) -> N
         blocked(history, "pages don't load", now)
     elif kind == "coupon" and open_id is not None:
         _coupon_done(history, open_id, False, now)
+    elif done is not None:  # a kind that counts its own failures (an Oddset match page)
+        done()
     else:
         read_done(history, kind, False, now)
 
@@ -358,7 +364,8 @@ def pause(history, reason: str) -> None:
 @_locked
 def resume(history) -> None:
     st = state(history)
-    st.update(paused=False, reason=None, kind_paused={}, fails={}, coupon_fails={}, failing=[], load_fails=0)
+    st.update(paused=False, reason=None, kind_paused={}, fails={}, coupon_fails={}, failing=[], load_fails=0,
+              match_fails={}, match_failing=[])
     history.set_watcher_state(st)
 
 
