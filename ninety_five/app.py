@@ -402,13 +402,17 @@ def alerts_test() -> dict:
 # `ninety-five watch` (watch.py) reads Danske Spil's pages and hands them in
 # here; tips_watch.py decides what they mean. An odd reading must never break
 # the watcher's round, so these answer 200 with ok: false instead of raising.
-def _watch(fn, *args) -> dict:
+def _watch(kind: str, fn, *args) -> dict:
     try:
         return fn(*args)
     except HTTPException:
         raise
     except Exception as exc:
         log.warning("watcher reading not taken: %s", exc, exc_info=True)
+        try:  # stamped and counted, so it isn't read again every round
+            tips_watch.read_done(history, kind, False, _now())
+        except Exception as again:
+            log.warning("could not count the reading: %s", again)
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
@@ -425,6 +429,12 @@ class WatchCouponIn(BaseModel):
     id: int
     text: str = Field(max_length=60_000)
     title: str = Field("", max_length=500)
+
+
+class WatchFailedIn(BaseModel):
+    kind: str = Field(pattern="^(list|coupon|results)$")
+    id: int | None = None
+    error: str = Field("", max_length=500)
 
 
 class WatchTroubleIn(BaseModel):
@@ -444,14 +454,14 @@ def watch_plan() -> dict:
 
 @app.post("/api/watch/list")
 def watch_list(req: WatchListIn) -> dict:
-    return _watch(tips_watch.take_list, history, [c.model_dump() for c in req.cards], _now())
+    return _watch("list", tips_watch.take_list, history, [c.model_dump() for c in req.cards], _now())
 
 
 @app.post("/api/watch/coupon")
 def watch_coupon(req: WatchCouponIn) -> dict:
     if history.open_coupon(req.id) is None:
         raise HTTPException(404, "Not a coupon on the list")
-    return _watch(tips_watch.take_coupon, history, req.id, req.text, req.title, _now())
+    return _watch("coupon", tips_watch.take_coupon, history, req.id, req.text, req.title, _now())
 
 
 @app.post("/api/watch/results")
@@ -460,7 +470,15 @@ def watch_results(req: TipsResultsIn) -> dict:
         r = import_tips_results(req.coupons)
         tips_watch.results_done(history, len(req.coupons), _now())
         return r
-    return _watch(take)
+    return _watch("results", take)
+
+
+@app.post("/api/watch/failed")
+def watch_failed(req: WatchFailedIn) -> dict:
+    """A page the watcher couldn't load, or a reading this app refused."""
+    log.warning("watcher could not read %s %s: %s", req.kind, req.id or "", req.error)
+    tips_watch.read_failed(history, req.kind, req.id, _now())
+    return {"ok": True}
 
 
 @app.post("/api/watch/heartbeat")
@@ -478,7 +496,7 @@ def watch_trouble(req: WatchTroubleIn) -> dict:
 def _watch_view() -> dict:
     today = _now().tz_convert(tips_watch.TZ).normalize().tz_convert("UTC").isoformat(timespec="seconds")
     open_ = [{**{k: v for k, v in o.items() if k != "reading"}, "read": bool(o["reading"])}
-             for o in history.open_coupons(today)]
+             for o in tips_watch.live_open(history, _now(), today)]
     return {"state": tips_watch.state(history), "open": open_}
 
 

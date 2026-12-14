@@ -7,8 +7,10 @@ what was read, judging open coupons near closing, and the alerts that follow.
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
+import threading
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -88,11 +90,27 @@ def parse_card(href: str | None, text: str, now: pd.Timestamp) -> dict | None:
 
 # ------------------------------------------------------------ paces, state
 PACES = {"list_hours": ("07:00", "23:30"), "list_every": 30, "coupon_every": 60, "coupon_last_hours": 3,
-         "coupon_last_every": 15, "results_at": ("07:30", "16:00"), "results_after_closing": (2, 12), "results_every": 30}
+         "coupon_last_every": 15, "results_at": ("07:30", "16:00"), "results_after_closing": (2, 8), "results_every": 30}
 LIST_URL, RESULTS_URL = BASE + "/tips", BASE + "/tips/resultater"
 PAUSE_SECONDS = 5                         # between two pages, in the watcher
 UNREADABLE_LIMIT = 3                      # unreadable this many times in a row: that kind (or coupon) is left alone
 SILENT_AFTER = pd.Timedelta(minutes=20)
+LOAD_FAIL_LIMIT = 3                       # pages that don't load this many times in a row: all reading stops
+RESULTS_LIMIT = 60                        # results panels opened per read (newest first): enough to settle recent coupons
+DROP_AFTER = pd.Timedelta(hours=24)       # a coupon with no known time, off the list this long, is no longer read
+
+# The watcher's state is one JSON value, changed by request handlers and by
+# the alerts timer: every read-modify-write holds this lock, so a Pause or a
+# Resume is never overwritten by a heartbeat landing at the same moment.
+_lock = threading.RLock()
+
+
+def _locked(fn):
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with _lock:
+            return fn(*args, **kwargs)
+    return run
 KIND_NAMES = {"list": "Coupon list", "coupon": "Coupon", "results": "Results"}
 
 
@@ -153,6 +171,13 @@ def _results_due(history, st: dict, now: pd.Timestamp) -> bool:
     return False
 
 
+def live_open(history, now: pd.Timestamp, since: str) -> list[dict]:
+    """Open coupons closing at or after `since`; one whose time was never
+    known is dropped once it has been off the list for a day."""
+    return [o for o in history.open_coupons(since)
+            if o["closes"] is not None or now - pd.Timestamp(o["last_seen"]) <= DROP_AFTER]
+
+
 def reading_list(history, now: pd.Timestamp) -> dict:
     """What the watcher should read now: the list, coupon pages (soonest
     closing first) and the results page, each when its pace says so."""
@@ -164,14 +189,14 @@ def reading_list(history, now: pd.Timestamp) -> dict:
         items.append({"kind": "list", "url": LIST_URL})
     if "coupon" not in st["kind_paused"]:
         last_hours = pd.Timedelta(hours=PACES["coupon_last_hours"])
-        for o in history.open_coupons(_iso(now)):
+        for o in live_open(history, now, _iso(now)):
             if o["closed"] or st["coupon_fails"].get(str(o["id"]), 0) >= UNREADABLE_LIMIT:
                 continue
             soon = o["closes"] is not None and pd.Timestamp(o["closes"]) - now <= last_hours
             if _older(o["read_at"], now, PACES["coupon_last_every"] if soon else PACES["coupon_every"]):
                 items.append({"kind": "coupon", "id": o["id"], "url": o["url"]})
     if "results" not in st["kind_paused"] and _results_due(history, st, now):
-        items.append({"kind": "results", "url": RESULTS_URL})
+        items.append({"kind": "results", "url": RESULTS_URL, "limit": RESULTS_LIMIT})
     return {"paused": False, "pause_seconds": PAUSE_SECONDS, "items": items}
 
 
@@ -179,6 +204,7 @@ def _raise(history, alert: dict | None, now: pd.Timestamp) -> None:
     alerts.raise_alert(history, alert, now)
 
 
+@_locked
 def read_done(history, kind: str, ok: bool, now: pd.Timestamp) -> None:
     """A page of this kind was read: stamp it, and count it when it couldn't
     be read. The third unreadable one in a row leaves that kind alone and
@@ -186,6 +212,8 @@ def read_done(history, kind: str, ok: bool, now: pd.Timestamp) -> None:
     st = state(history)
     st["last"][kind] = _iso(now)
     st["fails"][kind] = 0 if ok else st["fails"][kind] + 1
+    if ok:
+        st["load_fails"] = 0
     tell = not ok and st["fails"][kind] >= UNREADABLE_LIMIT and kind not in st["kind_paused"]
     if tell:
         st["kind_paused"][kind] = "can't be read"
@@ -194,6 +222,7 @@ def read_done(history, kind: str, ok: bool, now: pd.Timestamp) -> None:
         _raise(history, alerts.trouble_alert("unreadable", KIND_NAMES[kind], now.tz_convert(TZ).strftime("%Y-%m-%d")), now)
 
 
+@_locked
 def take_list(history, links: list[dict], now: pd.Timestamp) -> dict:
     """The coupon list as the watcher read it: [{"href", "text"}] per link."""
     cards = [c for l in links if isinstance(l, dict) and (c := parse_card(l.get("href"), l.get("text") or "", now))]
@@ -215,22 +244,48 @@ def take_coupon(history, open_id: int, text: str, title: str, now: pd.Timestamp)
     reading = tips.parse_page(text or "", title or "")
     history.save_open_reading(open_id, reading, _iso(now))
     ok = bool(reading and reading["matches"] and all(m.get("crowd") for m in reading["matches"]))
-    st = state(history)
-    st["coupon_fails"][str(open_id)] = 0 if ok else st["coupon_fails"].get(str(open_id), 0) + 1
-    # Only a page unlike the last one counts towards leaving all coupon pages
-    # alone: one odd coupon read again and again shouldn't stop the others.
-    repeat = not ok and st.get("last_unreadable") == open_id
-    st["last_unreadable"] = None if ok else open_id
-    history.set_watcher_state(st)
-    if repeat:
-        st = state(history)
-        st["last"]["coupon"] = _iso(now)
-        history.set_watcher_state(st)
-    else:
-        read_done(history, "coupon", ok, now)
+    _coupon_done(history, open_id, ok, now)
     return {"read": ok, "judged": judge(history, open_id, now) if ok else None}
 
 
+@_locked
+def _coupon_done(history, open_id: int, ok: bool, now: pd.Timestamp) -> None:
+    """Count a coupon page. A coupon unreadable three times is no longer read;
+    all coupon pages are left alone only when three different coupons in a
+    row can't be read: one or two odd coupons mustn't stop the rest."""
+    st = state(history)
+    key = str(open_id)
+    st["coupon_fails"][key] = 0 if ok else st["coupon_fails"].get(key, 0) + 1
+    failing = [] if ok else st.get("failing") or []
+    new = not ok and open_id not in failing
+    st["failing"] = failing + [open_id] if new else failing
+    if not ok and not new:
+        st["last"]["coupon"] = _iso(now)
+    history.set_watcher_state(st)
+    if ok or new:
+        read_done(history, "coupon", ok, now)
+
+
+@_locked
+def read_failed(history, kind: str, open_id: int | None, now: pd.Timestamp) -> None:
+    """A page the watcher couldn't load (timeout, connection reset) or the app
+    refused. It keeps its pace, so it isn't retried every round; three
+    failures in a row, of any kind, stop all reading and tell the user, since
+    a block often looks just like this."""
+    if kind == "coupon" and open_id is not None:
+        history.touch_open(open_id, _iso(now))
+    st = state(history)
+    st["load_fails"] = st.get("load_fails", 0) + 1
+    history.set_watcher_state(st)
+    if st["load_fails"] >= LOAD_FAIL_LIMIT:
+        blocked(history, "pages don't load", now)
+    elif kind == "coupon" and open_id is not None:
+        _coupon_done(history, open_id, False, now)
+    else:
+        read_done(history, kind, False, now)
+
+
+@_locked
 def results_done(history, coupons: int, now: pd.Timestamp) -> None:
     """The results page was read; none found on it counts as unreadable."""
     read_done(history, "results", coupons > 0, now)
@@ -281,31 +336,40 @@ def judge(history, open_id: int, now: pd.Timestamp) -> dict | None:
 
 
 # ---------------------------------------------------------------- trouble
+@_locked
 def blocked(history, cause: str, now: pd.Timestamp) -> None:
     """Danske Spil blocked or challenged the watcher: all reading stops until
-    the user resumes it."""
+    the user resumes it. Told once per block: the same block handed in again
+    while paused isn't news, a new one after Resume is."""
+    st = state(history)
+    if st["paused"] and st["reason"] == cause:
+        return
     pause(history, cause)
-    _raise(history, alerts.trouble_alert("blocked", cause, now.tz_convert(TZ).strftime("%Y-%m-%d")), now)
+    _raise(history, alerts.trouble_alert("blocked", cause, _iso(now)), now)
 
 
+@_locked
 def pause(history, reason: str) -> None:
     st = state(history)
     st["paused"], st["reason"] = True, reason
     history.set_watcher_state(st)
 
 
+@_locked
 def resume(history) -> None:
     st = state(history)
-    st.update(paused=False, reason=None, kind_paused={}, fails={}, coupon_fails={}, last_unreadable=None)
+    st.update(paused=False, reason=None, kind_paused={}, fails={}, coupon_fails={}, failing=[], load_fails=0)
     history.set_watcher_state(st)
 
 
+@_locked
 def heartbeat(history, now: pd.Timestamp) -> None:
     st = state(history)
     st["heartbeat"] = _iso(now)
     history.set_watcher_state(st)
 
 
+@_locked
 def check_silence(history, now: pd.Timestamp) -> None:
     """No heartbeat for 20 minutes while reading is due: tell the user once
     per silence. A watcher never seen (not installed) is not silent."""

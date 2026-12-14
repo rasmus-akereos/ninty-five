@@ -793,3 +793,19 @@ def test_the_results_reader_script_is_served(client, tmp_path, monkeypatch):
     (tmp_path / "tips_results_read.js").write_text("async function n95ReadTipsResults(say) { return []; }")
     r = client.get("/tips_results_read.js")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/javascript")
+
+
+def test_a_failed_read_is_stamped(client):
+    client.post("/api/watch/list", json={"cards": _cards()})
+    r = client.post("/api/watch/failed", json={"kind": "coupon", "id": 1020794, "error": "TimeoutError"}).json()
+    assert r == {"ok": True}
+    assert ("coupon", 1020794) not in [(i["kind"], i.get("id")) for i in client.get("/api/watch/plan").json()["items"]]
+
+
+def test_a_reading_that_throws_is_still_stamped(client, monkeypatch):
+    from ninety_five import tips_watch
+
+    monkeypatch.setattr(app_mod, "import_tips_results", lambda coupons: 1 / 0)
+    client.post("/api/watch/results", json={"coupons": [{"x": 1}]})
+    st = client.get("/api/watch").json()["state"]
+    assert st["last"]["results"] and st["fails"]["results"] == 1

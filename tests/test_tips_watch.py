@@ -285,9 +285,7 @@ def test_settings_for_follows_the_tips_tab():
     assert tips_watch.settings_for({"pool": 7500, "stake": None}, None) == {"rows_sold": None, "pool": 7500, "guarantee": None, "stake": 5}
 
 
-def test_blocked_pauses_everything_and_alerts_once_a_day(h):
-    tips_watch.blocked(h, "bot check", UTC("2026-12-14 10:00"))
-    tips_watch.resume(h)
+def test_blocked_pauses_everything(h):
     tips_watch.blocked(h, "bot check", UTC("2026-12-14 11:00"))
     st = tips_watch.state(h)
     assert st["paused"] and st["reason"] == "bot check" and len(h.alerts()) == 1
@@ -327,3 +325,89 @@ def test_the_alerts_timer_checks_for_silence(h, monkeypatch):
     stop.set()
     t.join(1)
     assert [a["kind"] for a in h.alerts()] == ["trouble"]
+
+
+# ------------------------------------------------------- review fix pass
+def test_a_failed_read_keeps_its_pace_and_counts(h):
+    h.save_open_cards([_card(1, "2026-12-14T21:00:00+00:00")], "2026-12-14T07:00:00+00:00")
+    tips_watch.read_failed(h, "coupon", 1, UTC("2026-12-14 07:05"))
+    tips_watch.read_failed(h, "list", None, UTC("2026-12-14 07:05"))
+    assert [k for k in _kinds(tips_watch.reading_list(h, UTC("2026-12-14 07:06"))) if k[0] != "results"] == []
+    assert tips_watch.state(h)["fails"]["list"] == 1
+
+
+def test_pages_that_keep_failing_to_load_stop_the_watcher(h):
+    for t in ("07:00", "07:01", "07:02"):
+        tips_watch.read_failed(h, "list", None, UTC(f"2026-12-14 {t}"))
+    st = tips_watch.state(h)
+    assert st["paused"] and "load" in st["reason"]
+    assert [a["kind"] for a in h.alerts()] == ["trouble"]
+
+
+def test_a_good_reading_resets_the_load_failures(h):
+    tips_watch.read_failed(h, "list", None, UTC("2026-12-14 07:00"))
+    tips_watch.read_failed(h, "list", None, UTC("2026-12-14 07:01"))
+    tips_watch.take_list(h, _list(), UTC("2026-12-14 07:02"))
+    tips_watch.read_failed(h, "list", None, UTC("2026-12-14 07:03"))
+    assert not tips_watch.state(h)["paused"]
+
+
+def test_a_coupon_without_a_time_that_left_the_list_is_dropped(h):
+    h.save_open_cards([_card(1, None)], "2026-12-13T07:00:00+00:00")
+    coupons = lambda t: [k for k in _kinds(tips_watch.reading_list(h, UTC(t))) if k[0] == "coupon"]  # noqa: E731
+    assert coupons("2026-12-14 06:59") == [("coupon", 1)]
+    assert coupons("2026-12-14 07:01") == []
+
+
+def test_two_broken_coupons_dont_pause_the_others(h):
+    h.save_open_cards([_card(i, "2026-12-14T16:55:00+00:00") for i in (1, 2, 3)], "2026-12-14T06:00:00+00:00")
+    for i, t in ((1, "06:00"), (2, "06:01"), (1, "06:15"), (2, "06:16")):
+        tips_watch.take_coupon(h, i, PLAIN, TITLE, UTC(f"2026-12-14 {t}"))
+    assert tips_watch.state(h)["kind_paused"] == {} and h.alerts() == []
+    tips_watch.take_coupon(h, 3, PLAIN, TITLE, UTC("2026-12-14 06:17"))  # a third, different one
+    assert "coupon" in tips_watch.state(h)["kind_paused"]
+
+
+def test_results_window_and_limit(h):
+    h.save_open_cards([_card(1, "2026-12-14T12:00:00+00:00")], "2026-12-14T07:00:00+00:00")
+    h.log_tips({"game": "Tips 6", "name": "Aftentips", "matches": [{}], "coupon": ["1"], "rows": 1, "cost": 5,
+                "chance": 0.1, "ev": 4}, "2026-12-14T10:00:00+00:00")
+    st = tips_watch.state(h)
+    st["last"] = {"list": "2026-12-14T19:50:00+00:00", "results": "2026-12-14T19:20:00+00:00"}
+    h.set_watcher_state(st)
+    item = next(i for i in tips_watch.reading_list(h, UTC("2026-12-14 19:55"))["items"] if i["kind"] == "results")
+    assert item["limit"] == tips_watch.RESULTS_LIMIT
+    assert ("results", None) not in _kinds(tips_watch.reading_list(h, UTC("2026-12-14 20:05")))  # over 8 h after
+
+
+def test_a_second_block_the_same_day_alerts_again(h):
+    tips_watch.blocked(h, "bot check", UTC("2026-12-14 10:00"))
+    tips_watch.blocked(h, "bot check", UTC("2026-12-14 10:00:30"))  # the same block handed in twice
+    tips_watch.resume(h)
+    tips_watch.blocked(h, "bot check", UTC("2026-12-14 15:00"))
+    assert len(h.alerts()) == 2
+
+
+def test_state_changes_from_two_threads_are_not_lost(h, monkeypatch):
+    import threading
+
+    real = h.watcher_state
+    gate = threading.Event()
+
+    def slow_state():
+        s = real()
+        if threading.current_thread().name == "beat":
+            gate.wait(1)
+        return s
+
+    monkeypatch.setattr(h, "watcher_state", slow_state)
+    tips_watch.pause(h, "by hand")
+    beat = threading.Thread(target=tips_watch.heartbeat, args=(h, UTC("2026-12-14 10:00")), name="beat")
+    beat.start()
+    resumer = threading.Thread(target=tips_watch.resume, args=(h,))
+    resumer.start()
+    resumer.join(0.3)  # unlocked, Resume is written while the heartbeat still holds its old copy
+    gate.set()
+    beat.join(2)
+    resumer.join(2)
+    assert tips_watch.state(h)["paused"] is False

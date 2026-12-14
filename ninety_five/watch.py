@@ -161,10 +161,13 @@ class Reader:
         on = switch_crowd_on(page)
         return {"text": self._text(page), "title": page.title(), "crowd_on": on}
 
-    def read_results(self) -> dict:
+    def read_results(self, limit: int | None = None) -> dict:
+        """The newest `limit` coupons on the results page (all without one):
+        each is a panel the page fetches when opened."""
         page = self._goto(RESULTS_URL)
         js = READER_JS.read_text()
-        return {"coupons": page.evaluate(f"async () => {{ {js}; return await n95ReadTipsResults(() => {{}}); }}")}
+        return {"coupons": page.evaluate(
+            f"async (limit) => {{ {js}; return await n95ReadTipsResults(() => {{}}, limit); }}", limit or 0)}
 
 
 class App:
@@ -204,7 +207,7 @@ def _read(reader, item: dict) -> tuple[str, dict]:
             log.warning("'Andre tippere %%' could not be switched on for coupon %s", item["id"])
         return "/api/watch/coupon", {"id": item["id"], "text": r["text"], "title": r["title"]}
     if item["kind"] == "results":
-        return "/api/watch/results", reader.read_results()
+        return "/api/watch/results", reader.read_results(item["limit"]) if item.get("limit") else reader.read_results()
     raise ValueError(f"unknown item {item['kind']}")
 
 
@@ -225,12 +228,15 @@ def run_round(app, reader, sleep=time.sleep) -> None:
             except AppDown as exc:
                 raise AppDown(str(exc), trouble=trouble) from exc
             return
-        except Exception as exc:  # a page that didn't load: the next round tries again
+        except Exception as exc:  # a page that didn't load: the app keeps its pace and counts it
             log.warning("could not read %s %s: %s", item["kind"], item.get("url"), exc)
             if hasattr(reader, "close"):
                 reader.close()  # a fresh browser next time
+            app.post("/api/watch/failed", {"kind": item["kind"], "id": item.get("id"), "error": f"{type(exc).__name__}: {exc}"})
             continue
-        app.post(path, body)
+        answer = app.post(path, body)
+        if str(answer.get("error") or "").startswith("HTTP "):  # refused before the app could count it
+            app.post("/api/watch/failed", {"kind": item["kind"], "id": item.get("id"), "error": answer["error"]})
     app.post("/api/watch/heartbeat", {})
 
 

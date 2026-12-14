@@ -692,6 +692,12 @@ class HistoryStore:
             c.execute("UPDATE tips_open SET reading = ?, read_at = ? WHERE id = ?",
                       (json.dumps(reading) if reading is not None else None, now, open_id))
 
+    def touch_open(self, open_id: int, now: str) -> None:
+        """Mark an open coupon as read now, keeping its reading (a page that
+        didn't load)."""
+        with self._conn() as c:
+            c.execute("UPDATE tips_open SET read_at = ? WHERE id = ?", (now, open_id))
+
     def open_coupon(self, open_id: int) -> dict | None:
         with self._conn() as c:
             r = c.execute("SELECT * FROM tips_open WHERE id = ?", (open_id,)).fetchone()

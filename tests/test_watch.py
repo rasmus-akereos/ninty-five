@@ -119,7 +119,7 @@ def test_a_block_is_reported_once_and_ends_the_round():
 def test_a_page_that_fails_to_load_doesnt_stop_the_round():
     app, reader = FakeApp(PLAN), FakeReader(fail={"coupon": TimeoutError("60 s")})
     watch.run_round(app, reader, sleep=lambda s: None)
-    assert [p for p, _ in app.posts] == ["/api/watch/list", "/api/watch/results", "/api/watch/heartbeat"]
+    assert [p for p, _ in app.posts] == ["/api/watch/list", "/api/watch/failed", "/api/watch/results", "/api/watch/heartbeat"]
 
 
 def test_a_paused_plan_reads_nothing_but_beats():
@@ -207,3 +207,33 @@ def test_the_watch_command_says_how_to_install_playwright(monkeypatch, capsys):
     with pytest.raises(SystemExit) as e:
         cli.main()
     assert e.value.code == 1 and "pip install -e '.[watch]'" in capsys.readouterr().err
+
+
+def test_a_page_that_fails_to_load_is_reported():
+    app, reader = FakeApp(PLAN), FakeReader(fail={"coupon": TimeoutError("60 s")})
+    watch.run_round(app, reader, sleep=lambda s: None)
+    assert ("/api/watch/failed", {"kind": "coupon", "id": 7, "error": "TimeoutError: 60 s"}) in app.posts
+
+
+def test_a_reading_the_app_refuses_is_reported():
+    class Refusing(FakeApp):
+        def post(self, path, body):
+            super().post(path, body)
+            return {"ok": False, "error": "HTTP 422"} if path == "/api/watch/results" else {"ok": True}
+
+    app = Refusing(PLAN)
+    watch.run_round(app, FakeReader(), sleep=lambda s: None)
+    assert ("/api/watch/failed", {"kind": "results", "id": None, "error": "HTTP 422"}) in app.posts
+
+
+def test_results_are_read_up_to_the_plans_limit():
+    seen = []
+
+    class R(FakeReader):
+        def read_results(self, limit=None):
+            seen.append(limit)
+            return {"coupons": []}
+
+    plan = {"paused": False, "pause_seconds": 5, "items": [{"kind": "results", "url": "u", "limit": 60}]}
+    watch.run_round(FakeApp(plan), R(), sleep=lambda s: None)
+    assert seen == [60]
