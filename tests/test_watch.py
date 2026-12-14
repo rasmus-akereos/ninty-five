@@ -286,3 +286,18 @@ def test_read_match_waits_for_the_odds_to_draw():
         def _text(self, page): return "Kampvinder\n1\n4,00" if page.n >= 2 else "Fodbold"
     r = R().read_match("u")
     assert r["text"].startswith("Kampvinder")
+
+
+def test_read_links_waits_for_the_links_to_draw():
+    class Page:
+        def __init__(self): self.waited = None
+        def wait_for_selector(self, selector, state, timeout):
+            self.waited = (selector, state, timeout)
+            raise TimeoutError("none drawn")  # a page with no such links still answers, with none
+        def eval_on_selector_all(self, selector, js): return []
+    class R(watch.Reader):
+        def __init__(self): self.page = Page()
+        def _goto(self, url): return self.page
+    r = R()
+    assert r.read_links("u", "a[href*='/oddset/sports/event/']") == []
+    assert r.page.waited == ("a[href*='/oddset/sports/event/']", "attached", watch.ODDS_WAIT_MS)

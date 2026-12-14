@@ -33,7 +33,7 @@ PROFILE = "NINETY_FIVE_WATCH_PROFILE"
 ROUND_SECONDS = 60          # how often the app is asked what to read
 APP_DOWN_WAIT = 30          # the app not answering: wait this long, read nothing
 PAGE_TIMEOUT = 60_000       # ms to load a page
-ODDS_WAIT_MS = 10_000      # ms to wait for an Oddset match page to draw its odds
+ODDS_WAIT_MS = 10_000      # ms to wait for an Oddset page to draw its odds or links
 ODDS_DRAWN = re.compile(r"Kampvinder[\s\S]*?\d+,\d{2}")  # the 1X2 market with a price under it
 LIST_URL = "https://danskespil.dk/tips"
 RESULTS_URL = "https://danskespil.dk/tips/resultater"
@@ -174,8 +174,14 @@ class Reader:
 
 
     def read_links(self, url: str, selector: str) -> list[dict]:
-        """The links on a page (Oddset's competitions list or a league page)."""
+        """The links on a page (Oddset's competitions list or a league page).
+        They are drawn after the page has loaded: wait for them, up to
+        ODDS_WAIT_MS; a page that has none still answers, with none."""
         page = self._goto(url)
+        try:
+            page.wait_for_selector(selector, state="attached", timeout=ODDS_WAIT_MS)
+        except Exception:  # Playwright's TimeoutError: none drawn
+            pass
         return page.eval_on_selector_all(selector, "as => as.map(a => ({href: a.getAttribute('href'), text: a.innerText}))")
 
     def read_match(self, url: str) -> dict:
