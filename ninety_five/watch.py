@@ -170,6 +170,17 @@ class Reader:
             f"async (limit) => {{ {js}; return await n95ReadTipsResults(() => {{}}, limit); }}", limit or 0)}
 
 
+    def read_links(self, url: str, selector: str) -> list[dict]:
+        """The links on a page (Oddset's competitions list or a league page)."""
+        page = self._goto(url)
+        return page.eval_on_selector_all(selector, "as => as.map(a => ({href: a.getAttribute('href'), text: a.innerText}))")
+
+    def read_match(self, url: str) -> dict:
+        """An Oddset match page, as the bookmark import reads it."""
+        page = self._goto(url)
+        return {"text": self._text(page), "title": page.title()}
+
+
 class App:
     """The app, over HTTP on this machine."""
 
@@ -208,7 +219,22 @@ def _read(reader, item: dict) -> tuple[str, dict]:
         return "/api/watch/coupon", {"id": item["id"], "text": r["text"], "title": r["title"]}
     if item["kind"] == "results":
         return "/api/watch/results", reader.read_results(item["limit"]) if item.get("limit") else reader.read_results()
+    if item["kind"] == "competitions":
+        return "/api/watch/oddset/competitions", {"links": reader.read_links(item["url"], "a[href*='/competition/']")}
+    if item["kind"] == "league":
+        links = reader.read_links(item["url"], "a[href*='/oddset/sports/event/']")
+        return "/api/watch/oddset/league", {"competition": item["competition"], "links": links}
+    if item["kind"] == "match":
+        r = reader.read_match(item["url"])
+        return "/api/watch/oddset/match", {"match_key": item["match_key"], "slot": item["slot"],
+                                           "text": r["text"], "title": r["title"]}
     raise ValueError(f"unknown item {item['kind']}")
+
+
+def _what(item: dict) -> dict:
+    """Which page a failure was about, as the app's /api/watch/failed takes it."""
+    keys = ("competition", "match_key", "slot")
+    return {"kind": item["kind"], "id": item.get("id"), **{k: item[k] for k in keys if item.get(k) is not None}}
 
 
 def run_round(app, reader, sleep=time.sleep) -> None:
@@ -232,11 +258,11 @@ def run_round(app, reader, sleep=time.sleep) -> None:
             log.warning("could not read %s %s: %s", item["kind"], item.get("url"), exc)
             if hasattr(reader, "close"):
                 reader.close()  # a fresh browser next time
-            app.post("/api/watch/failed", {"kind": item["kind"], "id": item.get("id"), "error": f"{type(exc).__name__}: {exc}"})
+            app.post("/api/watch/failed", {**_what(item), "error": f"{type(exc).__name__}: {exc}"})
             continue
         answer = app.post(path, body)
         if str(answer.get("error") or "").startswith("HTTP "):  # refused before the app could count it
-            app.post("/api/watch/failed", {"kind": item["kind"], "id": item.get("id"), "error": answer["error"]})
+            app.post("/api/watch/failed", {**_what(item), "error": answer["error"]})
     app.post("/api/watch/heartbeat", {})
 
 

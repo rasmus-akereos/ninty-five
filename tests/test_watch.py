@@ -237,3 +237,39 @@ def test_results_are_read_up_to_the_plans_limit():
     plan = {"paused": False, "pause_seconds": 5, "items": [{"kind": "results", "url": "u", "limit": 60}]}
     watch.run_round(FakeApp(plan), R(), sleep=lambda s: None)
     assert seen == [60]
+
+
+# ------------------------------------------------------------------ Oddset
+class OddsetReader(FakeReader):
+    def read_links(self, url, selector):
+        self.selectors = getattr(self, "selectors", []) + [selector]
+        return self._go("links", [{"href": "/oddset/x", "text": ""}])
+
+    def read_match(self, url):
+        return self._go("match", {"text": "Kampvinder", "title": "Hull - Tottenham | x"})
+
+
+ODDSET_PLAN = {"paused": False, "pause_seconds": 5, "items": [
+    {"kind": "competitions", "url": "https://danskespil.dk/oddset/sport/12/fodbold/matches"},
+    {"kind": "league", "competition": "England", "url": "https://danskespil.dk/oddset/sports/competition/14853/x/matches"},
+    {"kind": "match", "match_key": "fd:2", "slot": "morning", "url": "https://danskespil.dk/oddset/sports/event/1/x"}]}
+
+
+def test_round_reads_oddset_items_and_hands_them_in():
+    app, reader, sleeps = FakeApp(ODDSET_PLAN), OddsetReader(), []
+    watch.run_round(app, reader, sleep=sleeps.append)
+    assert app.posts[:3] == [
+        ("/api/watch/oddset/competitions", {"links": [{"href": "/oddset/x", "text": ""}]}),
+        ("/api/watch/oddset/league", {"competition": "England", "links": [{"href": "/oddset/x", "text": ""}]}),
+        ("/api/watch/oddset/match", {"match_key": "fd:2", "slot": "morning", "text": "Kampvinder",
+                                     "title": "Hull - Tottenham | x"})]
+    assert reader.selectors == ["a[href*='/competition/']", "a[href*='/oddset/sports/event/']"]
+    assert sleeps == [5, 5]
+
+
+def test_failed_oddset_loads_report_what_they_were():
+    app, reader = FakeApp(ODDSET_PLAN), OddsetReader(fail={"match": TimeoutError("60 s"), "links": TimeoutError("x")})
+    watch.run_round(app, reader, sleep=lambda s: None)
+    failed = [b for p, b in app.posts if p == "/api/watch/failed"]
+    assert [(b["kind"], b.get("competition"), b.get("match_key"), b.get("slot")) for b in failed] == [
+        ("competitions", None, None, None), ("league", "England", None, None), ("match", None, "fd:2", "morning")]
