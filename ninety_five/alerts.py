@@ -142,6 +142,58 @@ def paid_alert(coupon: dict, outcomes: list[str], paid: float) -> dict | None:
             "body": f"{hits} Paid {_kr(paid)}", "coupon_id": coupon["id"]}
 
 
+def _and(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _hm(iso: str) -> str:
+    return pd.Timestamp(iso).tz_convert(TZ).strftime("%H:%M")
+
+
+def new_coupons_alert(coupons: list[dict]) -> dict:
+    """Coupons the watcher saw for the first time, all in one alert. Coupons
+    with the same name are told together ("Aftentips Tips 4, 6 and 8")."""
+    groups: dict[str, list[str]] = {}
+    for c in coupons:
+        groups.setdefault(c.get("name") or "", []).append(c.get("game") or "Tips")
+    labels = []
+    for name, games in groups.items():
+        numbers = [g.split()[-1] for g in games]
+        labels.append(" ".join(x for x in (name, f"Tips {_and(numbers)}") if x)
+                      if all(g.lower().startswith("tips ") for g in games) else " ".join(x for x in (name, _and(games)) if x))
+    times = sorted(c["closes"] for c in coupons if c.get("closes"))
+    closing = f", closing {_hm(times[0])}" if times else ""
+    head = f"{len(coupons)} new coupons" if len(coupons) > 1 else "New coupon"
+    return {"key": "new:" + ",".join(str(i) for i in sorted(c["id"] for c in coupons)), "kind": "new_coupons",
+            "title": "New Tips coupons" if len(coupons) > 1 else "New Tips coupon",
+            "body": f"{head}: {'; '.join(labels)}{closing}.", "coupon_id": None}
+
+
+def worth_playing_alert(coupon: dict, profit: float, cost: float) -> dict:
+    """An open coupon, close to closing, whose suggestion within the budget
+    looks worth more than it costs."""
+    label = _label(coupon)
+    return {"key": f"worth:{coupon['id']}", "kind": "worth_playing", "title": f"{label}: worth playing",
+            "body": f"{label} closes {_hm(coupon['closes'])}. A {_kr(cost)} coupon looks worth about +{_kr(profit)}",
+            "coupon_id": None, "open_id": coupon["id"]}
+
+
+_TROUBLE = {
+    "blocked": ("stopped", "Reading Danske Spil stopped: {}. Resume in the app when you've looked."),
+    "unreadable": ("pages can't be read", "{} pages can't be read any more; the others go on."),
+    "silent": ("silent", "The watcher has been silent since {}."),
+}
+
+
+def trouble_alert(cause: str, detail: str, when: str) -> dict:
+    """The watcher is blocked, can't read a kind of page, or has gone quiet.
+    `when` makes the key: a day for blocked and unreadable (once a day per
+    cause), the last heartbeat for silent (once per silence)."""
+    title, body = _TROUBLE[cause]
+    return {"key": f"trouble:{cause}:{when}", "kind": "trouble", "title": f"ninety-five watcher: {title}",
+            "body": body.format(detail), "coupon_id": None}
+
+
 def test_alert(at: pd.Timestamp) -> dict:
     """An alert that only proves the phone and the laptop are reached."""
     return {"key": f"test:{at.isoformat(timespec='seconds')}", "kind": "test", "title": "ninety-five: test alert",
@@ -196,7 +248,8 @@ def _post(server: str, payload: dict) -> None:
 def payload(alert: dict, cfg: dict) -> dict:
     out = {"topic": cfg["topic"], "title": alert["title"], "message": alert["body"], "priority": alert["priority"]}
     if cfg["public"]:
-        out["click"] = f"{cfg['public']}/#tips-coupon={alert['coupon_id']}" if alert.get("coupon_id") else cfg["public"]
+        out["click"] = (f"{cfg['public']}/#tips-coupon={alert['coupon_id']}" if alert.get("coupon_id")
+                        else f"{cfg['public']}/#tips-open={alert['open_id']}" if alert.get("open_id") else cfg["public"])
     return out
 
 
@@ -250,15 +303,22 @@ def raise_alert(history, alert: dict | None, now: pd.Timestamp) -> int | None:
 
 
 def start(history, wake: float = 300, stop: threading.Event | None = None) -> threading.Thread | None:
-    """Start the thread that sends alerts still waiting, every five minutes
-    (None when background work is switched off with NINETY_FIVE_SCHEDULER=0)."""
+    """Start the thread that sends alerts still waiting and checks that the
+    watcher isn't silent, every five minutes (None when background work is switched off with NINETY_FIVE_SCHEDULER=0)."""
     if os.environ.get("NINETY_FIVE_SCHEDULER", "1") == "0":
         return None
     stop = stop or threading.Event()
 
     def loop() -> None:
+        from . import tips_watch  # imports this module
+
         while not stop.is_set():
-            deliver(history, pd.Timestamp.now(tz="UTC"))
+            now = pd.Timestamp.now(tz="UTC")
+            try:  # silence is the one thing no data announces: look for it here
+                tips_watch.check_silence(history, now)
+            except Exception as exc:
+                log.warning("could not check the watcher's heartbeat: %s", exc)
+            deliver(history, now)
             stop.wait(wake)
 
     t = threading.Thread(target=loop, name="ninety-five-alerts", daemon=True)

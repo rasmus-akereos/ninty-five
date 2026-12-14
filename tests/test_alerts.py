@@ -239,3 +239,42 @@ def test_two_deliveries_at_once_send_an_alert_once(history, ntfy, monkeypatch):
     alerts.deliver(history, UTC("2026-12-07 12:00"))   # while the first is still sending
     first.join(2)
     assert len(sent) == 1 and history.alerts()[0]["state"] == "delivered"
+
+
+# ------------------------------------------------------- watcher alert texts
+OPEN = {"id": 1020794, "game": "Tips 6", "name": "Aftentips", "closes": "2026-12-14T17:30:00+00:00"}
+
+
+def test_new_coupons_are_one_alert_grouped_by_name():
+    a = alerts.new_coupons_alert([{**OPEN, "id": 3, "game": "Tips 8"}, {**OPEN, "id": 1, "game": "Tips 4"},
+                                  {**OPEN, "id": 2, "closes": "2026-12-14T19:00:00+00:00"}])
+    assert a["key"] == "new:1,2,3" and a["kind"] == "new_coupons"
+    assert a["body"] == "3 new coupons: Aftentips Tips 8, 4 and 6, closing 18:30."
+
+
+def test_one_new_coupon_without_a_known_time():
+    a = alerts.new_coupons_alert([{**OPEN, "closes": None}])
+    assert a["body"] == "New coupon: Aftentips Tips 6."
+
+
+def test_worth_playing_hints_cost_and_value():
+    a = alerts.worth_playing_alert(OPEN, 6.4, 15.0)
+    assert a["key"] == "worth:1020794" and a["open_id"] == 1020794 and a["coupon_id"] is None
+    assert a["title"] == "Aftentips Tips 6: worth playing"
+    assert a["body"] == "Aftentips Tips 6 closes 18:30. A 15 kr. coupon looks worth about +6 kr."
+
+
+def test_trouble_texts():
+    b = alerts.trouble_alert("blocked", "bot check", "2026-12-14")
+    assert b["key"] == "trouble:blocked:2026-12-14" and b["kind"] == "trouble"
+    assert b["body"] == "Reading Danske Spil stopped: bot check. Resume in the app when you've looked."
+    assert alerts.trouble_alert("unreadable", "Coupon", "2026-12-14")["body"] == \
+        "Coupon pages can't be read any more; the others go on."
+    s = alerts.trouble_alert("silent", "14:32", "2026-12-14T13:32:00+00:00")
+    assert s["key"] == "trouble:silent:2026-12-14T13:32:00+00:00" and s["body"] == "The watcher has been silent since 14:32."
+
+
+def test_an_open_coupon_alert_links_to_it():
+    cfg = {"topic": "t", "public": "https://pc.example"}
+    p = alerts.payload({**alerts.worth_playing_alert(OPEN, 6, 15), "priority": 3}, cfg)
+    assert p["click"] == "https://pc.example/#tips-open=1020794"

@@ -107,3 +107,223 @@ def test_old_alerts_table_gets_open_id(tmp_path):
     h = HistoryStore(path)
     h.add_alert({"key": "k", "kind": "test", "title": "t", "body": "b", "open_id": 5}, 3, "2026-12-14T06:00:00+00:00")
     assert h.alerts()[0]["open_id"] == 5
+
+
+# -------------------------------------------------------------------- rules
+from ninety_five import alerts, tips  # noqa: E402
+
+UTC = lambda s: pd.Timestamp(s, tz="UTC")  # noqa: E731
+CROWD = (DATA / "danskespil_tips_coupon_crowd.txt").read_text()
+PLAIN = (DATA / "danskespil_tips_coupon_plain.txt").read_text()
+TITLE = "Spil Tips 13 eller Tips 12 -APP_POOLS_SEO_PAGE_TITLE_POOL"
+NEW_CARD = {"href": "/tips/kupon/1020800/tf06/aftentips", "text": "7.500 kr.\nI dag 18:30\nAftentips\nTips 6"}
+
+
+@pytest.fixture
+def h(tmp_path):
+    return HistoryStore(tmp_path / "h.db")
+
+
+def _card(i: int, closes: str, name: str = "Aftentips", game: str = "Tips 6") -> dict:
+    return {"id": i, "url": f"{tips_watch.BASE}/tips/kupon/{i}/x/y", "game": game, "name": name, "pool": 7500.0,
+            "sole_guarantee": False, "closed": False, "closes": closes}
+
+
+def test_first_list_reading_alerts_nothing_then_new_ones_do(h):
+    assert tips_watch.take_list(h, _list(), UTC("2026-12-14 06:00"))["new"] and h.alerts() == []
+    assert tips_watch.take_list(h, _list() + [NEW_CARD], UTC("2026-12-14 06:30"))["new"] == [1020800]
+    assert [(a["kind"], a["body"]) for a in h.alerts()] == [("new_coupons", "New coupon: Aftentips Tips 6, closing 18:30.")]
+    tips_watch.take_list(h, _list() + [NEW_CARD], UTC("2026-12-14 07:00"))
+    assert len(h.alerts()) == 1
+
+
+def test_muted_and_closed_coupons_are_not_new(h):
+    h.set_alert_settings({"muted_coupons": ["Aftentips|Tips 6"]})
+    tips_watch.take_list(h, _list()[:1], UTC("2026-12-14 06:00"))
+    closed = {"href": "/tips/kupon/5/tf04/x", "text": "7.500 kr.\nLukket\nNHL\nTips 4"}
+    assert set(tips_watch.take_list(h, _list()[:1] + [NEW_CARD, closed], UTC("2026-12-14 06:30"))["new"]) == {1020800, 5}
+    assert h.alerts() == []
+
+
+def test_an_empty_list_counts_as_unreadable(h):
+    assert tips_watch.take_list(h, [], UTC("2026-12-14 06:00")) == {"cards": 0, "new": []}
+    assert tips_watch.state(h)["fails"]["list"] == 1
+    tips_watch.take_list(h, _list(), UTC("2026-12-14 06:30"))
+    assert tips_watch.state(h)["fails"]["list"] == 0 and tips_watch.state(h)["last"]["list"] == "2026-12-14T06:30:00+00:00"
+
+
+def _kinds(plan: dict) -> list:
+    return [(i["kind"], i.get("id")) for i in plan["items"]]
+
+
+def test_reading_list_paces(h):
+    h.save_open_cards([_card(1, "2026-12-14T15:00:00+00:00"), _card(2, "2026-12-14T21:00:00+00:00"),
+                       {**_card(3, None), "closed": True}], "2026-12-14T05:00:00+00:00")
+    assert _kinds(tips_watch.reading_list(h, UTC("2026-12-14 05:59"))) == [("coupon", 1), ("coupon", 2)]  # 06:59 here
+    h.save_open_reading(1, None, "2026-12-14T12:30:00+00:00")
+    h.save_open_reading(2, None, "2026-12-14T12:30:00+00:00")
+    st = tips_watch.state(h)
+    st["last"] = {"list": "2026-12-14T12:30:00+00:00", "results": "2026-12-14T12:30:00+00:00"}
+    h.set_watcher_state(st)
+    assert _kinds(tips_watch.reading_list(h, UTC("2026-12-14 12:40"))) == []
+    # 1 closes in 2 h 15 m: read again after 15 min; 2 closes in 8 h 15 m: after 60 min; the list after 30.
+    assert _kinds(tips_watch.reading_list(h, UTC("2026-12-14 12:45"))) == [("coupon", 1)]
+    assert _kinds(tips_watch.reading_list(h, UTC("2026-12-14 13:00"))) == [("list", None), ("coupon", 1)]
+    assert _kinds(tips_watch.reading_list(h, UTC("2026-12-14 13:30"))) == [("list", None), ("coupon", 1), ("coupon", 2)]
+    # no list after 23:30 Danish time, no coupon page after it closed
+    assert ("list", None) not in _kinds(tips_watch.reading_list(h, UTC("2026-12-14 22:40")))
+    assert ("coupon", 1) not in _kinds(tips_watch.reading_list(h, UTC("2026-12-14 15:01")))
+    tips_watch.pause(h, "by hand")
+    assert tips_watch.reading_list(h, UTC("2026-12-14 13:30")) == {"paused": True, "pause_seconds": 5, "items": []}
+    tips_watch.resume(h)
+    st = tips_watch.state(h)
+    st["kind_paused"] = {"coupon": "can't be read"}
+    h.set_watcher_state(st)
+    assert _kinds(tips_watch.reading_list(h, UTC("2026-12-14 13:30"))) == [("list", None)]
+
+
+def test_results_at_their_times_each_day(h):
+    st = tips_watch.state(h)
+    st["last"] = {"list": "2026-12-14T06:20:00+00:00", "results": "2026-12-13T15:10:00+00:00"}
+    h.set_watcher_state(st)
+    assert ("results", None) not in _kinds(tips_watch.reading_list(h, UTC("2026-12-14 06:25")))  # 07:25 here
+    assert ("results", None) in _kinds(tips_watch.reading_list(h, UTC("2026-12-14 06:31")))
+    st["last"]["results"] = "2026-12-14T06:31:00+00:00"
+    h.set_watcher_state(st)
+    assert ("results", None) not in _kinds(tips_watch.reading_list(h, UTC("2026-12-14 14:59")))
+    assert ("results", None) in _kinds(tips_watch.reading_list(h, UTC("2026-12-14 15:00")))  # 16:00 here
+
+
+def test_results_due_after_a_played_coupon_closes(h):
+    h.save_open_cards([_card(1, "2026-12-14T12:00:00+00:00")], "2026-12-14T07:00:00+00:00")
+    played = h.log_tips({"game": "Tips 6", "name": "Aftentips", "matches": [{}], "coupon": ["1"], "rows": 1, "cost": 5,
+                         "chance": 0.1, "ev": 4}, "2026-12-14T10:00:00+00:00")
+    st = tips_watch.state(h)
+    st["last"] = {"list": "2026-12-14T13:50:00+00:00", "results": "2026-12-14T13:30:00+00:00"}
+    h.set_watcher_state(st)
+    assert ("results", None) not in _kinds(tips_watch.reading_list(h, UTC("2026-12-14 13:55")))  # under 2 h after closing
+    assert ("results", None) in _kinds(tips_watch.reading_list(h, UTC("2026-12-14 14:05")))
+    st["last"]["results"] = "2026-12-14T13:50:00+00:00"
+    h.set_watcher_state(st)
+    assert ("results", None) not in _kinds(tips_watch.reading_list(h, UTC("2026-12-14 14:05")))
+    st["last"]["results"] = "2026-12-14T23:00:00+00:00"
+    h.set_watcher_state(st)
+    assert ("results", None) not in _kinds(tips_watch.reading_list(h, UTC("2026-12-15 00:30")))  # over 12 h after
+    h.settle_tips(played["id"], ["1"], 0, "2026-12-14T14:10:00+00:00")
+    st["last"]["results"] = "2026-12-14T13:30:00+00:00"
+    h.set_watcher_state(st)
+    assert ("results", None) not in _kinds(tips_watch.reading_list(h, UTC("2026-12-14 14:05")))
+
+
+def test_a_readable_coupon_is_stored(h):
+    h.save_open_cards([_card(1020794, "2026-12-14T16:55:00+00:00", "Mandagstips", "Tips 13")], "2026-12-14T06:00:00+00:00")
+    r = tips_watch.take_coupon(h, 1020794, CROWD, TITLE, UTC("2026-12-14 06:05"))
+    assert r == {"read": True, "judged": None}  # more than 3 hours before closing: not judged
+    assert len(h.open_coupon(1020794)["reading"]["matches"]) == 13
+
+
+def test_coupon_without_crowd_is_unreadable_and_the_third_in_a_row_pauses(h):
+    h.save_open_cards([_card(i, "2026-12-14T16:55:00+00:00") for i in (1, 2, 3)], "2026-12-14T06:00:00+00:00")
+    for i, t in ((1, "06:00"), (2, "06:15"), (3, "06:30")):
+        assert tips_watch.take_coupon(h, i, PLAIN, TITLE, UTC(f"2026-12-14 {t}"))["read"] is False
+    st = tips_watch.state(h)
+    assert "coupon" in st["kind_paused"] and [a["kind"] for a in h.alerts()] == ["trouble"]
+    assert h.alerts()[0]["body"] == "Coupon pages can't be read any more; the others go on."
+
+
+def test_one_coupon_that_never_reads_is_skipped_without_pausing_the_others(h):
+    h.save_open_cards([_card(1, "2026-12-14T16:55:00+00:00"), _card(2, "2026-12-14T17:55:00+00:00")], "2026-12-14T06:00:00+00:00")
+    for t in ("06:00", "07:00", "08:00"):
+        tips_watch.take_coupon(h, 1, PLAIN, TITLE, UTC(f"2026-12-14 {t}"))
+        tips_watch.take_coupon(h, 2, CROWD, TITLE, UTC(f"2026-12-14 {t}"))
+    assert tips_watch.state(h)["kind_paused"] == {} and h.alerts() == []
+    assert ("coupon", 1) not in _kinds(tips_watch.reading_list(h, UTC("2026-12-14 10:00")))
+
+
+@pytest.fixture
+def worth(h, monkeypatch):
+    seen = []
+
+    def analyse(matches, cfg, mine=None, budget=None):
+        seen.append((cfg, budget))
+        return {"suggestion": {"profit": worth.profit, "cost": 15.0}}
+
+    worth.profit, worth.seen = 6.0, seen
+    monkeypatch.setattr(tips, "analyse", analyse)
+    h.save_open_cards([_card(1, "2026-12-14T17:30:00+00:00")], "2026-12-14T06:00:00+00:00")  # 18:30 here
+    return worth
+
+
+def test_worth_playing_only_in_the_last_hours_and_once(h, worth):
+    take = lambda t: tips_watch.take_coupon(h, 1, CROWD, TITLE, UTC(t))  # noqa: E731
+    assert take("2026-12-14 11:00")["judged"] is None and h.alerts() == []
+    assert take("2026-12-14 15:00")["judged"] == {"profit": 6.0, "cost": 15.0, "worth": True}
+    take("2026-12-14 15:15")
+    assert [(a["kind"], a["open_id"]) for a in h.alerts()] == [("worth_playing", 1)]
+    assert worth.seen[0][1] == 20.0  # the default budget
+    assert take("2026-12-14 17:31")["judged"] is None
+
+
+def test_worth_playing_needs_the_minimum(h, worth):
+    worth.profit = 1.0  # under 10% of 15 kr.
+    assert tips_watch.take_coupon(h, 1, CROWD, TITLE, UTC("2026-12-14 15:00"))["judged"]["worth"] is False
+    assert h.alerts() == []
+
+
+def test_a_closed_coupon_is_never_judged(h, worth):
+    h.save_open_cards([{**_card(1, "2026-12-14T17:30:00+00:00"), "closed": True}], "2026-12-14T15:00:00+00:00")
+    assert tips_watch.take_coupon(h, 1, CROWD, TITLE, UTC("2026-12-14 15:05"))["judged"] is None
+
+
+def test_settings_for_follows_the_tips_tab():
+    assert tips_watch.settings_for({"pool": 7500, "stake": None}, {"rows_sold": 1800, "pool_guarantee": 7500, "sole_guarantee": None}) == \
+        {"rows_sold": 1800, "pool": 7500, "guarantee": None, "stake": 5}
+    assert tips_watch.settings_for({"pool": 15000, "stake": 2}, {"rows_sold": None, "pool_guarantee": None, "sole_guarantee": 15000}) == \
+        {"rows_sold": None, "pool": None, "guarantee": 15000, "stake": 2}
+    assert tips_watch.settings_for({"pool": 150000, "stake": None, "sole_guarantee": True}, None) == \
+        {"rows_sold": None, "pool": None, "guarantee": 150000, "stake": 5}
+    assert tips_watch.settings_for({"pool": 7500, "stake": None}, None) == {"rows_sold": None, "pool": 7500, "guarantee": None, "stake": 5}
+
+
+def test_blocked_pauses_everything_and_alerts_once_a_day(h):
+    tips_watch.blocked(h, "bot check", UTC("2026-12-14 10:00"))
+    tips_watch.resume(h)
+    tips_watch.blocked(h, "bot check", UTC("2026-12-14 11:00"))
+    st = tips_watch.state(h)
+    assert st["paused"] and st["reason"] == "bot check" and len(h.alerts()) == 1
+    assert tips_watch.reading_list(h, UTC("2026-12-14 11:30"))["items"] == []
+
+
+def test_silence_alerts_once_per_silence_and_not_at_night_or_when_paused(h):
+    tips_watch.check_silence(h, UTC("2026-12-14 12:00"))  # never seen: the watcher isn't installed
+    tips_watch.heartbeat(h, UTC("2026-12-14 12:00"))
+    tips_watch.check_silence(h, UTC("2026-12-14 12:15"))
+    assert h.alerts() == []
+    tips_watch.check_silence(h, UTC("2026-12-14 12:25"))
+    tips_watch.check_silence(h, UTC("2026-12-14 12:35"))
+    assert [a["body"] for a in h.alerts()] == ["The watcher has been silent since 13:00."]
+    tips_watch.heartbeat(h, UTC("2026-12-14 22:40"))  # 23:40 here
+    tips_watch.check_silence(h, UTC("2026-12-15 01:00"))
+    assert len(h.alerts()) == 1
+    tips_watch.heartbeat(h, UTC("2026-12-15 08:00"))
+    tips_watch.pause(h, "by hand")
+    tips_watch.check_silence(h, UTC("2026-12-15 09:00"))
+    assert len(h.alerts()) == 1
+
+
+def test_the_alerts_timer_checks_for_silence(h, monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setenv("NINETY_FIVE_SCHEDULER", "1")
+    tips_watch.heartbeat(h, pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=1))
+    monkeypatch.setattr(tips_watch, "_in_list_hours", lambda now: True)
+    stop = threading.Event()
+    t = alerts.start(h, wake=0.05, stop=stop)
+    for _ in range(40):
+        if h.alerts():
+            break
+        time.sleep(0.05)
+    stop.set()
+    t.join(1)
+    assert [a["kind"] for a in h.alerts()] == ["trouble"]
