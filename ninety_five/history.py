@@ -177,6 +177,33 @@ CREATE TABLE IF NOT EXISTS odds_api_calls (
     cost INTEGER NOT NULL,
     remaining INTEGER              -- credits left after the call
 );
+CREATE TABLE IF NOT EXISTS oddset_events (  -- board matches' Oddset pages, found by the watcher (oddset_watch.py)
+    match_key TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    league TEXT,                   -- Oddset's league slug
+    tied_at TEXT NOT NULL,
+    read_at TEXT                   -- the watcher's last read of the match page
+);
+CREATE TABLE IF NOT EXISTS oddset_reads (   -- which of a match's daily reads are done
+    match_key TEXT NOT NULL,
+    slot TEXT NOT NULL,            -- morning | 3h | 1h
+    day TEXT NOT NULL,             -- Danish date
+    read_at TEXT NOT NULL,
+    PRIMARY KEY (match_key, slot, day)
+);
+CREATE TABLE IF NOT EXISTS oddset_value (   -- Value alerts: an Oddset price above the stored Pinnacle price
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_key TEXT NOT NULL,
+    market TEXT NOT NULL,
+    odds REAL NOT NULL,
+    ev REAL NOT NULL,
+    basis TEXT NOT NULL,           -- sharp | implied
+    p REAL NOT NULL,               -- the Pinnacle probability used
+    sharp_at TEXT,                 -- when that Pinnacle price was fetched
+    alerted_at TEXT NOT NULL,
+    alert_key TEXT NOT NULL
+);
 """
 
 
@@ -197,6 +224,8 @@ class HistoryStore:
             # Columns added after a table was first made.
             if "open_id" not in {r["name"] for r in c.execute("PRAGMA table_info(alerts)")}:
                 c.execute("ALTER TABLE alerts ADD COLUMN open_id INTEGER")
+            if "source" not in {r["name"] for r in c.execute("PRAGMA table_info(odds_entries)")}:
+                c.execute("ALTER TABLE odds_entries ADD COLUMN source TEXT")  # NULL typed or bookmark, "watcher"
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -411,7 +440,8 @@ class HistoryStore:
         return json.loads((before[-1] if before else rows[0])["probabilities"])
 
     def record_odds(
-        self, match_key: str | None, dataset: str, home: str, away: str, selections: list[dict], entered_at: str
+        self, match_key: str | None, dataset: str, home: str, away: str, selections: list[dict], entered_at: str,
+        source: str | None = None,
     ) -> int:
         """Store each typed price that is valid (> 1) and differs from the last
         stored price for this match and market. Returns rows written."""
@@ -431,9 +461,10 @@ class HistoryStore:
                     continue
                 c.execute(
                     """INSERT INTO odds_entries (match_key, dataset, home, away, entered_at, market, odds,
-                                                 p_model, p_market, p_blend) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                                 p_model, p_market, p_blend, source)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (match_key or None, dataset, home, away, entered_at, s["market"], float(odds),
-                     s.get("p_model"), s.get("p_market"), s.get("p_blend")),
+                     s.get("p_model"), s.get("p_market"), s.get("p_blend"), source),
                 )
                 written += 1
         return written
@@ -524,6 +555,65 @@ class HistoryStore:
             rows = c.execute("SELECT market, odds FROM sharp_prices WHERE match_key = ? AND fetched_at = ?",
                              (match_key, last)).fetchall()
         return {"fetched_at": last, "odds": {r["market"]: r["odds"] for r in rows}}
+
+    def sharp_fetch_after(self, match_key: str | None, after: str) -> dict | None:
+        """{"fetched_at", "odds": {market: odds}} of the first sharp fetch
+        after `after` (ISO UTC), or None."""
+        if not match_key:
+            return None
+        with self._conn() as c:
+            first = c.execute("SELECT MIN(fetched_at) AS t FROM sharp_prices WHERE match_key = ? AND fetched_at > ?",
+                              (match_key, after)).fetchone()["t"]
+            if first is None:
+                return None
+            rows = c.execute("SELECT market, odds FROM sharp_prices WHERE match_key = ? AND fetched_at = ?",
+                             (match_key, first)).fetchall()
+        return {"fetched_at": first, "odds": {r["market"]: r["odds"] for r in rows}}
+
+    # ------------------------------------------------------ Oddset watcher
+    def save_oddset_events(self, rows: list[dict], at: str) -> int:
+        """Store each board match's Oddset page; returns how many were new or changed."""
+        changed = 0
+        with self._conn() as c:
+            for r in rows:
+                old = c.execute("SELECT event_id, url FROM oddset_events WHERE match_key = ?", (r["match_key"],)).fetchone()
+                if old and (old["event_id"], old["url"]) == (r["event_id"], r["url"]):
+                    continue
+                c.execute("""INSERT INTO oddset_events (match_key, event_id, url, league, tied_at) VALUES (?, ?, ?, ?, ?)
+                             ON CONFLICT(match_key) DO UPDATE SET event_id = excluded.event_id, url = excluded.url,
+                             league = excluded.league, tied_at = excluded.tied_at""",
+                          (r["match_key"], r["event_id"], r["url"], r.get("league"), at))
+                changed += 1
+        return changed
+
+    def oddset_events(self) -> dict[str, dict]:
+        with self._conn() as c:
+            return {r["match_key"]: dict(r) for r in c.execute("SELECT * FROM oddset_events")}
+
+    def mark_oddset_read(self, match_key: str, slot: str, day: str, at: str) -> None:
+        with self._conn() as c:
+            c.execute("INSERT OR REPLACE INTO oddset_reads (match_key, slot, day, read_at) VALUES (?, ?, ?, ?)",
+                      (match_key, slot, day, at))
+            c.execute("UPDATE oddset_events SET read_at = ? WHERE match_key = ?", (at, match_key))
+
+    def oddset_slots_done(self, day: str) -> set[tuple[str, str]]:
+        with self._conn() as c:
+            return {(r["match_key"], r["slot"]) for r in c.execute("SELECT match_key, slot FROM oddset_reads WHERE day = ?", (day,))}
+
+    def add_value(self, row: dict) -> None:
+        with self._conn() as c:
+            c.execute("""INSERT INTO oddset_value (match_key, market, odds, ev, basis, p, sharp_at, alerted_at, alert_key)
+                         VALUES (:match_key, :market, :odds, :ev, :basis, :p, :sharp_at, :alerted_at, :alert_key)""", row)
+
+    def last_value(self, match_key: str, market: str) -> dict | None:
+        with self._conn() as c:
+            r = c.execute("SELECT * FROM oddset_value WHERE match_key = ? AND market = ? ORDER BY id DESC LIMIT 1",
+                          (match_key, market)).fetchone()
+        return dict(r) if r else None
+
+    def values(self, since: str) -> list[dict]:
+        with self._conn() as c:
+            return [dict(r) for r in c.execute("SELECT * FROM oddset_value WHERE alerted_at >= ? ORDER BY id", (since,))]
 
     def sharp_before(self, match_key: str | None, before: str) -> dict[str, float]:
         """{market: odds} of the last sharp fetch before `before` (ISO UTC)."""

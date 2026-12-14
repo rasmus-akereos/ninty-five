@@ -257,3 +257,40 @@ def test_typed_vs_sharp_pairs_each_price_with_the_nearest_earlier_fetch(tmp_path
     pairs = h.typed_vs_sharp()
     assert [(p["odds"], p["fetched_at"][11:16]) for p in pairs] == [(2.1, "08:00"), (2.2, "12:00")]
     assert pairs[1]["sharp"] == {"1": 1.9} and pairs[1]["match_key"] == "fd:1"
+
+
+def test_record_odds_marks_watcher_source(tmp_path):
+    h = HistoryStore(tmp_path / "h.sqlite")
+    h.record_odds("fd:1", "EUROPE", "A", "B", [{"market": "1", "odds": 2.0}], "2026-12-14T08:00:00+00:00", source="watcher")
+    with h._conn() as c:
+        assert c.execute("SELECT source FROM odds_entries").fetchone()["source"] == "watcher"
+
+
+def test_oddset_events_upsert_keeps_read_at(tmp_path):
+    h = HistoryStore(tmp_path / "h.sqlite")
+    ev = {"match_key": "fd:1", "event_id": "10552396", "url": "https://danskespil.dk/oddset/sports/event/10552396/x",
+          "league": "england-premier-league"}
+    assert h.save_oddset_events([ev], "t1") == 1
+    h.mark_oddset_read("fd:1", "morning", "2026-12-14", "2026-12-14T07:05:00+00:00")
+    assert h.save_oddset_events([ev], "t2") == 0
+    assert h.oddset_events()["fd:1"]["read_at"] == "2026-12-14T07:05:00+00:00"
+    assert h.oddset_slots_done("2026-12-14") == {("fd:1", "morning")}
+
+
+def test_sharp_fetch_after(tmp_path):
+    h = HistoryStore(tmp_path / "h.sqlite")
+    for t, o in (("2026-12-13T06:00:00+00:00", 2.0), ("2026-12-14T06:00:00+00:00", 2.2)):
+        h.save_sharp("fd:1", t, {"1": {"odds": o, "book": "pinnacle"}})
+    assert h.sharp_fetch_after("fd:1", "2026-12-13T06:00:00+00:00") == {
+        "fetched_at": "2026-12-14T06:00:00+00:00", "odds": {"1": 2.2}}
+    assert h.sharp_fetch_after("fd:1", "2026-12-14T06:00:00+00:00") is None
+
+
+def test_value_rows(tmp_path):
+    h = HistoryStore(tmp_path / "h.sqlite")
+    h.add_value({"match_key": "fd:1", "market": "Over 2.5", "odds": 2.1, "ev": 0.04, "basis": "implied", "p": 0.495,
+                 "sharp_at": "2026-12-14T06:10:00+00:00", "alerted_at": "2026-12-14T07:05:00+00:00",
+                 "alert_key": "value:fd:1:Over 2.5"})
+    assert h.last_value("fd:1", "Over 2.5")["ev"] == 0.04
+    assert h.last_value("fd:1", "Under 2.5") is None
+    assert len(h.values("2026-12-01T00:00:00+00:00")) == 1
