@@ -859,3 +859,42 @@ def test_watch_failed_match_load_keeps_its_slot(client, monkeypatch):
     assert client.post("/api/watch/failed", json={"kind": "match", "match_key": "fd:2", "slot": "morning",
                                                    "error": "Timeout"}).json()["ok"]
     assert app_mod.history.oddset_slots_done("2026-12-19") == {("fd:2", "morning")}
+
+
+def _hull_page():
+    return (DATA / "danskespil_oddset_match_hull_tottenham.txt").read_text()
+
+
+def test_watch_oddset_match_stores_prices_as_watcher_and_alerts(client, monkeypatch):
+    from tests.test_oddset_watch import _row, local
+    monkeypatch.setattr(app_mod, "_now", lambda: local("2026-12-19 09:30"))
+    app_mod.history.save_board([_row("fd:2", "A", "B", local("2026-12-20 17:30"))], "t")
+    app_mod.history.save_oddset_events([{"match_key": "fd:2", "event_id": "1", "url": "u", "league": "x"}], "t")
+    app_mod.history.save_sharp("fd:2", "2026-12-19T06:10:00+00:00", {"1": {"odds": 3.3, "book": "pinnacle"},
+                                                                     "X": {"odds": 3.6, "book": "pinnacle"},
+                                                                     "2": {"odds": 2.3, "book": "pinnacle"}})
+    r = client.post("/api/watch/oddset/match", json={"match_key": "fd:2", "slot": "morning", "text": _hull_page(),
+                                                      "title": "A - B | England Premier League Odds | Spil på kampen her"}).json()
+    assert r["ok"] is True and r["markets"] == 15 and "value:fd:2:1" in r["alerts"]
+    with app_mod.history._conn() as c:
+        rows = c.execute("SELECT DISTINCT source FROM odds_entries").fetchall()
+    assert [x["source"] for x in rows] == ["watcher"]
+    a = [x for x in app_mod.history.alerts() if x["key"] == "value:fd:2:1"][0]
+    assert a["body"].startswith("A – B: A to win at 4.00, about +") and a["match_key"] == "fd:2"
+
+
+def test_watch_oddset_match_unpriceable_team_still_stores(client, monkeypatch):
+    from tests.test_oddset_watch import _row, local
+    monkeypatch.setattr(app_mod, "_now", lambda: local("2026-12-19 09:30"))
+    app_mod.history.save_board([_row("fd:2", "Hull", "Tottenham", local("2026-12-20 17:30"))], "t")
+    app_mod.history.save_oddset_events([{"match_key": "fd:2", "event_id": "1", "url": "u", "league": "x"}], "t")
+    r = client.post("/api/watch/oddset/match", json={"match_key": "fd:2", "slot": "morning", "text": _hull_page(),
+                                                      "title": "Hull - Tottenham | England Premier League Odds"}).json()
+    assert r["ok"] is True and r["alerts"] == []
+    with app_mod.history._conn() as c:
+        assert c.execute("SELECT COUNT(*) AS n FROM odds_entries WHERE source = 'watcher'").fetchone()["n"] == 15
+
+
+def test_stats_value_alerts(client):
+    assert client.get("/api/stats/value-alerts").json() == {"alerts": 0, "checked": 0, "still_value": 0,
+                                                             "median_age_hours": None, "rows": []}

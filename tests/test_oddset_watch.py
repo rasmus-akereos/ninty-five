@@ -173,3 +173,65 @@ def test_one_odd_match_does_not_pause_the_rest(h):
     st = tips_watch.state(h)
     assert st["match_fails"]["fd:2"] == 3 and "match" not in st["kind_paused"]
     assert _match_items(oddset_watch.reading_list(h, local("2026-12-20 14:20"))) == []
+
+
+# ------------------------------------------------------------ judging
+def _sel(market="1", odds=4.4, ev=0.05, basis="sharp", rec=True, p=0.2386):
+    return {"market": market, "odds": odds, "ev": ev, "basis": basis, "recommended": rec, "p_sharp": p}
+
+
+def _match(h):
+    h.save_board([_row("fd:2", "Hull", "Tottenham", local("2026-12-20 17:30"))], "t")
+    h.save_sharp("fd:2", "2026-12-19T06:10:00+00:00", {"1": {"odds": 4.0, "book": "pinnacle"},
+                                                       "X": {"odds": 3.6, "book": "pinnacle"},
+                                                       "2": {"odds": 1.95, "book": "pinnacle"}})
+    return {**h.match("fd:2"), "neutral": False}
+
+
+def test_judge_alerts_once_and_again_after_three_points(h):
+    m, now = _match(h), local("2026-12-19 09:30")
+    first = oddset_watch.judge(h, m, [_sel(ev=0.04)], now)
+    assert [a["key"] for a in first] == ["value:fd:2:1"]
+    assert oddset_watch.judge(h, m, [_sel(ev=0.04)], now) == []
+    assert oddset_watch.judge(h, m, [_sel(ev=0.06)], now) == []
+    assert [a["key"] for a in oddset_watch.judge(h, m, [_sel(ev=0.07)], now)] == ["value:fd:2:1:2"]
+    row = h.last_value("fd:2", "1")
+    assert row["ev"] == 0.07 and row["sharp_at"] == "2026-12-19T06:10:00+00:00" and row["p"] == 0.2386
+    assert len(h.undelivered_alerts()) == 2
+
+
+def test_judge_ignores_blend_model_and_unrecommended(h):
+    m, now = _match(h), local("2026-12-19 09:30")
+    sels = [_sel(basis="blend"), _sel(market="X", basis="model"), _sel(market="2", rec=False, ev=0.01)]
+    assert oddset_watch.judge(h, m, sels, now) == []
+    assert h.values("2026-12-01") == []
+
+
+def test_judge_makes_no_odds_api_call(h, monkeypatch):
+    from ninety_five import sharp_odds
+    for name in ("update", "fetch_sport"):
+        if hasattr(sharp_odds, name):
+            monkeypatch.setattr(sharp_odds, name, lambda *a, **k: 1 / 0)
+    m = _match(h)
+    assert len(oddset_watch.judge(h, m, [_sel()], local("2026-12-19 09:30"))) == 1
+
+
+def test_tally_counts_still_value_and_not(h):
+    m, now = _match(h), local("2026-12-19 09:30")
+    oddset_watch.judge(h, m, [_sel(market="1", odds=4.4, ev=0.05), _sel(market="2", odds=2.2, ev=0.06, p=0.48)], now)
+    # the next Pinnacle fetch: 4.4 on the home win is still value, 2.2 on the away win no longer is
+    h.save_sharp("fd:2", "2026-12-20T06:10:00+00:00", {"1": {"odds": 4.0, "book": "pinnacle"},
+                                                       "X": {"odds": 3.6, "book": "pinnacle"},
+                                                       "2": {"odds": 2.3, "book": "pinnacle"}})
+    t = oddset_watch.tally(h, "2026-12-01T00:00:00+00:00")
+    assert (t["alerts"], t["checked"]) == (2, 2)
+    by = {r["market"]: r["still_value"] for r in t["rows"]}
+    assert by == {"1": True, "2": False}
+    assert t["still_value"] == 1 and t["median_age_hours"] == pytest.approx(2.33, abs=0.01)
+
+
+def test_tally_without_a_later_fetch_is_unchecked(h):
+    m = _match(h)
+    oddset_watch.judge(h, m, [_sel()], local("2026-12-19 09:30"))
+    t = oddset_watch.tally(h, "2026-12-01T00:00:00+00:00")
+    assert (t["alerts"], t["checked"], t["still_value"]) == (1, 0, 0) and t["rows"][0]["still_value"] is None

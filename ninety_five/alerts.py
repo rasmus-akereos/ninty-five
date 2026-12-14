@@ -32,7 +32,7 @@ import pandas as pd
 from . import fixtures
 
 TZ = ZoneInfo("Europe/Copenhagen")
-KINDS = ("hedge", "worth_playing", "new_coupons", "all_right", "paid", "trouble", "test")
+KINDS = ("hedge", "value", "worth_playing", "new_coupons", "all_right", "paid", "trouble", "test")
 DEFAULTS: dict = {
     "budget": 20.0,            # kr: the coupon size judged for "worth playing"
     "min_profit_pct": 0.10,    # expected profit, as a share of the cost, that is worth an alert
@@ -117,7 +117,7 @@ def priority(kind: str, at: pd.Timestamp, s: dict) -> int:
     for news that can wait, loud for a hedge, which can't."""
     if kind in ALWAYS_QUIET or _quiet(at, s):
         return QUIET
-    return LOUD if kind == "hedge" else NORMAL
+    return LOUD if kind in ("hedge", "value") else NORMAL  # both: the odds may move
 
 
 # ------------------------------------------------------------------- texts
@@ -176,6 +176,29 @@ def worth_playing_alert(coupon: dict, profit: float, cost: float) -> dict:
     return {"key": f"worth:{coupon['id']}", "kind": "worth_playing", "title": f"{label}: worth playing",
             "body": f"{label} closes {_hm(coupon['closes'])}. A {_kr(cost)} coupon looks worth about +{_kr(profit)}",
             "coupon_id": None, "open_id": coupon["id"]}
+
+
+def _market_label(market: str, match: dict) -> str:
+    fixed = {"1": f"{match['home']} to win", "X": "draw", "2": f"{match['away']} to win",
+             "BTTS Yes": "both teams to score", "BTTS No": "not both teams to score"}
+    if market in fixed:
+        return fixed[market]
+    side, _, line = market.partition(" ")
+    if side in ("Over", "Under") and line:
+        return f"{side.lower()} {line} goals"
+    return market
+
+
+def value_alert(match: dict, sel: dict, sharp_at: str, key: str) -> dict:
+    """An Oddset price above the stored Pinnacle price (oddset_watch.judge): a
+    hint, so the user opens the match and checks the odds still stand."""
+    teams = f"{match['home']} – {match['away']}"
+    body = (f"{teams}: {_market_label(sel['market'], match)} at {sel['odds']:.2f}, about +{round(sel['ev'] * 100)}% "
+            f"(Pinnacle {_hm(sharp_at)}). Starts {_hm(match['kickoff'])}.")
+    if sel.get("basis") == "implied":
+        body += " Goals line priced from Pinnacle's goal expectation."
+    return {"key": key, "kind": "value", "title": f"Value: {teams}", "body": body, "coupon_id": None,
+            "match_key": match["key"]}
 
 
 _TROUBLE = {
@@ -249,7 +272,8 @@ def payload(alert: dict, cfg: dict) -> dict:
     out = {"topic": cfg["topic"], "title": alert["title"], "message": alert["body"], "priority": alert["priority"]}
     if cfg["public"]:
         out["click"] = (f"{cfg['public']}/#tips-coupon={alert['coupon_id']}" if alert.get("coupon_id")
-                        else f"{cfg['public']}/#tips-open={alert['open_id']}" if alert.get("open_id") else cfg["public"])
+                        else f"{cfg['public']}/#tips-open={alert['open_id']}" if alert.get("open_id")
+                        else f"{cfg['public']}/#match={alert['match_key']}" if alert.get("match_key") else cfg["public"])
     return out
 
 

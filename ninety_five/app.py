@@ -522,8 +522,20 @@ def watch_oddset_league(req: WatchLeagueIn) -> dict:
 
 
 def _price_for_watcher(match: dict, odds: dict) -> list[dict] | None:
-    """The watcher's prices, evaluated and stored as the bookmark import's are."""
-    return None
+    """The watcher's prices, evaluated and stored as the bookmark import's
+    are. A match the model can't price: the prices are stored, not judged."""
+    req = EvaluateIn(dataset=match["dataset"], home=match["home"], away=match["away"], neutral=bool(match["neutral"]),
+                     odds=odds, match_key=match["key"])
+    try:
+        return _evaluate(req, source="watcher")["selections"]
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        log.warning("the model can't price %s – %s: Oddset prices stored, not judged", match["home"], match["away"])
+        history.record_odds(match["key"], match["dataset"], match["home"], match["away"],
+                            [{"market": m, "odds": o} for m, o in odds.items()], _now().isoformat(timespec="milliseconds"),
+                            source="watcher")
+        return None
 
 
 @app.post("/api/watch/oddset/match")
@@ -533,6 +545,13 @@ def watch_oddset_match(req: WatchMatchIn) -> dict:
     r = _watch("match", oddset_watch.take_match, history, req.match_key, req.slot, req.text, req.title, _now(),
                _price_for_watcher)
     return {k: v for k, v in r.items() if k != "selections"}
+
+
+@app.get("/api/stats/value-alerts")
+def value_alert_stats() -> dict:
+    """Value alerts of the last 30 days, and whether Pinnacle's next price
+    still agreed (oddset_watch.tally)."""
+    return oddset_watch.tally(history, (_now() - pd.Timedelta(days=30)).isoformat(timespec="seconds"))
 
 
 @app.post("/api/watch/oddset/switch")
@@ -743,6 +762,12 @@ def _staked_on(req: EvaluateIn) -> float:
 
 @app.post("/api/evaluate")
 def evaluate_match(req: EvaluateIn) -> dict:
+    return _evaluate(req)
+
+
+def _evaluate(req: EvaluateIn, source: str | None = None) -> dict:
+    """`source`: who the prices come from, stored with them ("watcher"; None
+    for typed or bookmark-imported prices)."""
     # Stamp typed odds on arrival: requests can finish out of order while the
     # model is (re)fitting, and the newest typed price must win.
     received = pd.Timestamp.now(tz="UTC").isoformat(timespec="milliseconds")
@@ -776,7 +801,8 @@ def evaluate_match(req: EvaluateIn) -> dict:
     last_odds: dict = {}
     try:
         last_odds = history.last_odds(req.match_key, req.dataset, req.home, req.away)
-        history.record_odds(req.match_key, req.dataset, req.home, req.away, [s.to_dict() for s in selections], received)
+        history.record_odds(req.match_key, req.dataset, req.home, req.away, [s.to_dict() for s in selections], received,
+                            source=source)
     except Exception as exc:  # history must never break pricing
         log.warning("could not record odds: %s", exc)
 

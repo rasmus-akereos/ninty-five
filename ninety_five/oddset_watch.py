@@ -10,7 +10,9 @@ import re
 
 import pandas as pd
 
-from . import import_odds, tips_watch
+from . import alerts, implied, import_odds, tips_watch
+from .model import markets
+from .value import market_probabilities
 
 BASE = "https://danskespil.dk"
 COMPETITIONS_URL = BASE + "/oddset/sport/12/fodbold/matches"
@@ -207,11 +209,14 @@ def take_match(history, match_key: str, slot: str, text: str, title: str, now: p
     same = bool(match and parsed["home"] and parsed["away"]
                 and import_odds.find_match(parsed["home"], parsed["away"], [{**match, "neutral": bool(match.get("neutral"))}]))
     ok = same and bool(parsed["odds"])
-    selections = None
+    selections, raised = None, []
     if ok:
-        selections = price({**match, "neutral": bool(match.get("neutral"))}, parsed["odds"])
+        match = {**match, "neutral": bool(match.get("neutral"))}
+        selections = price(match, parsed["odds"])
+        raised = judge(history, match, selections, now)
     _match_done(history, match_key, ok, now)
-    return {"ok": ok, "markets": len(parsed["odds"]) if ok else 0, "selections": selections}
+    return {"ok": ok, "markets": len(parsed["odds"]) if ok else 0, "selections": selections,
+            "alerts": [a["key"] for a in raised]}
 
 
 def _match_done(history, match_key: str, ok: bool, now: pd.Timestamp) -> None:
@@ -259,3 +264,62 @@ def view(history, now: pd.Timestamp) -> dict:
     return {"off": st["oddset_off"], "last": max(lasts) if lasts else None,
             "tied_today": sum(m["key"] in events for m in today), "wanted_today": len(today),
             "untied": sum(st["oddset_untied"].values())}
+
+
+# ------------------------------------------------------------ value
+VALUE_BASES = ("sharp", "implied")   # judged against Pinnacle; the model's own view never alerts
+MIN_EDGE = 0.03                      # value.Settings.min_edge: the board's bet rule
+RAISE_STEP = 0.03                    # a market alerts again only when its value grew this much
+
+
+def judge(history, match: dict, selections: list[dict] | None, now: pd.Timestamp) -> list[dict]:
+    """The evaluated prices of a match page against the stored Pinnacle price:
+    a Value alert for each market worth betting, once, and again only when it
+    is worth at least RAISE_STEP more. No Odds API call is ever made."""
+    picks = [s for s in selections or [] if s.get("recommended") and s.get("basis") in VALUE_BASES]
+    if not picks:
+        return []
+    sharp = history.sharp_for(match["key"]) or {}
+    raised = []
+    for s in picks:
+        last = history.last_value(match["key"], s["market"])
+        if last and s["ev"] < last["ev"] + RAISE_STEP - 1e-9:
+            continue
+        base = f"value:{match['key']}:{s['market']}"
+        n = 1 if last is None else int(last["alert_key"][len(base) + 1:] or 1) + 1  # value:<key>:<market>[:<n>]
+        key = base if n == 1 else f"{base}:{n}"
+        alert = alerts.value_alert(match, s, sharp.get("fetched_at") or tips_watch._iso(now), key)
+        history.add_value({"match_key": match["key"], "market": s["market"], "odds": s["odds"], "ev": s["ev"],
+                           "basis": s["basis"], "p": s["p_sharp"], "sharp_at": sharp.get("fetched_at"),
+                           "alerted_at": tips_watch._iso(now), "alert_key": key})
+        alerts.raise_alert(history, alert, now)
+        raised.append(alert)
+    return raised
+
+
+def _later_p(prices: dict[str, float], market: str) -> float | None:
+    probs = market_probabilities(prices)
+    if probs.get(market) is not None:
+        return float(probs[market])
+    try:
+        fitted = implied.grid(prices)
+    except Exception:
+        return None
+    return markets(fitted[1]).get(market) if fitted else None
+
+
+def tally(history, since: str) -> dict:
+    """Did Pinnacle's next price still agree with each Value alert? The case
+    for (or against) paying for fresher Pinnacle prices later."""
+    rows = []
+    for v in history.values(since):
+        later = history.sharp_fetch_after(v["match_key"], v["sharp_at"]) if v["sharp_at"] else None
+        p = _later_p(later["odds"], v["market"]) if later else None
+        still = None if p is None else bool(p * v["odds"] - 1 >= MIN_EDGE)
+        age = None if not v["sharp_at"] else (pd.Timestamp(v["alerted_at"]) - pd.Timestamp(v["sharp_at"])).total_seconds() / 3600
+        rows.append({**v, "later_at": later["fetched_at"] if later else None, "later_p": p, "still_value": still,
+                     "age_hours": age})
+    ages = sorted(r["age_hours"] for r in rows if r["age_hours"] is not None)
+    return {"alerts": len(rows), "checked": sum(r["still_value"] is not None for r in rows),
+            "still_value": sum(r["still_value"] is True for r in rows),
+            "median_age_hours": round(float(pd.Series(ages).median()), 2) if ages else None, "rows": rows}

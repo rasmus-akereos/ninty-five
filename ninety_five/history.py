@@ -224,6 +224,8 @@ class HistoryStore:
             # Columns added after a table was first made.
             if "open_id" not in {r["name"] for r in c.execute("PRAGMA table_info(alerts)")}:
                 c.execute("ALTER TABLE alerts ADD COLUMN open_id INTEGER")
+            if "match_key" not in {r["name"] for r in c.execute("PRAGMA table_info(alerts)")}:
+                c.execute("ALTER TABLE alerts ADD COLUMN match_key TEXT")  # the board match a Value alert is about
             if "source" not in {r["name"] for r in c.execute("PRAGMA table_info(odds_entries)")}:
                 c.execute("ALTER TABLE odds_entries ADD COLUMN source TEXT")  # NULL typed or bookmark, "watcher"
 
@@ -721,10 +723,10 @@ class HistoryStore:
         """Store an alert; None when one with its key is already stored."""
         with self._conn() as c:
             cur = c.execute(
-                """INSERT OR IGNORE INTO alerts (key, kind, title, body, coupon_id, open_id, priority, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                """INSERT OR IGNORE INTO alerts (key, kind, title, body, coupon_id, open_id, match_key, priority, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (alert["key"], alert["kind"], alert["title"], alert["body"], alert.get("coupon_id"), alert.get("open_id"),
-                 priority, at))
+                 alert.get("match_key"), priority, at))
             return cur.lastrowid if cur.rowcount == 1 else None
 
     def alerts(self, limit: int = 30) -> list[dict]:

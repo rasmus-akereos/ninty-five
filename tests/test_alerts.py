@@ -278,3 +278,39 @@ def test_an_open_coupon_alert_links_to_it():
     cfg = {"topic": "t", "public": "https://pc.example"}
     p = alerts.payload({**alerts.worth_playing_alert(OPEN, 6, 15), "priority": 3}, cfg)
     assert p["click"] == "https://pc.example/#tips-open=1020794"
+
+
+# ------------------------------------------------------------ Oddset value
+ARS = {"key": "fd:2", "home": "Arsenal", "away": "Chelsea", "kickoff": "2026-12-19T16:30:00+00:00"}
+
+
+def test_value_alert_text():
+    a = alerts.value_alert(ARS, {"market": "Over 2.5", "odds": 2.1, "ev": 0.04, "basis": "implied"},
+                           "2026-12-19T06:10:00+00:00", "value:fd:2:Over 2.5")
+    assert a["body"] == ("Arsenal – Chelsea: over 2.5 goals at 2.10, about +4% (Pinnacle 07:10). Starts 17:30. "
+                         "Goals line priced from Pinnacle's goal expectation.")
+    assert a["title"] == "Value: Arsenal – Chelsea"
+    assert a["kind"] == "value" and a["match_key"] == "fd:2" and a["key"] == "value:fd:2:Over 2.5"
+
+
+@pytest.mark.parametrize("market,label", [("1", "Arsenal to win"), ("X", "draw"), ("2", "Chelsea to win"),
+                                          ("Under 3.5", "under 3.5 goals"), ("BTTS Yes", "both teams to score"),
+                                          ("BTTS No", "not both teams to score"), ("Spread -1.5", "Spread -1.5")])
+def test_value_alert_labels(market, label):
+    a = alerts.value_alert(ARS, {"market": market, "odds": 3.0, "ev": 0.05, "basis": "sharp"}, "2026-12-19T06:10:00+00:00", "k")
+    assert a["body"] == f"Arsenal – Chelsea: {label} at 3.00, about +5% (Pinnacle 07:10). Starts 17:30."
+
+
+def test_value_alert_is_loud_outside_quiet_hours():
+    assert alerts.priority("value", UTC("2026-12-07 12:00"), alerts.DEFAULTS) == 4
+    assert alerts.priority("value", UTC("2026-12-07 22:30"), alerts.DEFAULTS) == 2
+    assert alerts.DEFAULTS["kinds"]["value"] is True
+
+
+def test_value_alert_links_to_the_match(tmp_path):
+    cfg = {"topic": "t", "public": "https://pc.example"}
+    a = alerts.value_alert(ARS, {"market": "X", "odds": 3.5, "ev": 0.04, "basis": "sharp"}, "2026-12-19T06:10:00+00:00", "k")
+    assert alerts.payload({**a, "priority": 4}, cfg)["click"] == "https://pc.example/#match=fd:2"
+    h = HistoryStore(tmp_path / "h.sqlite")
+    h.add_alert(a, 4, "2026-12-19T07:00:00+00:00")
+    assert h.undelivered_alerts()[0]["match_key"] == "fd:2"
