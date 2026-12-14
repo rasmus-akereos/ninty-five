@@ -41,3 +41,143 @@ def test_results_reader_on_the_saved_page(chrome_page):
     assert best["game"] == "Tips 4" and best["pool"] == "14.965,00" and len(best["matches"]) == 4
     assert all(m["win"] >= 0 for m in best["matches"]) and all(len(m["crowd"]) == 3 for m in best["matches"])
     assert tips_results.normalise(best) is not None
+
+
+# ------------------------------------------------------------ block signs
+from ninety_five import watch  # noqa: E402
+
+
+@pytest.mark.parametrize("status, url, text, want", [
+    (403, "https://danskespil.dk/tips", "", "HTTP 403"),
+    (429, "https://danskespil.dk/tips", "", "HTTP 429"),
+    (200, "https://danskespil.dk/tips", "Spil med omtanke\nLog ind\nMenu\nKampe", None),
+    (200, "https://danskespil.dk/log-ind?return=/tips", "", "login wall"),
+    (200, "https://danskespil.dk/tips", "Just a moment...", "bot check"),
+    (200, "https://danskespil.dk/tips", "Bekræft at du er et menneske: CAPTCHA", "bot check"),
+    (None, "https://danskespil.dk/tips", "Kampe", None)])
+def test_block_signs(status, url, text, want):
+    assert watch.blocked(status, url, text) == want
+
+
+# ------------------------------------------------------------------ rounds
+class FakeApp:
+    def __init__(self, plan, fail_on=()):
+        self._plan, self.posts, self.fail_on = plan, [], set(fail_on)
+
+    def plan(self):
+        return self._plan
+
+    def post(self, path, body):
+        if path in self.fail_on:
+            raise watch.AppDown(f"{path}: connection refused")
+        self.posts.append((path, body))
+        return {"ok": True}
+
+
+class FakeReader:
+    def __init__(self, fail=None):
+        self.read, self.fail = [], fail or {}
+
+    def _go(self, kind, value):
+        self.read.append(kind)
+        if kind in self.fail:
+            raise self.fail[kind]
+        return value
+
+    def read_list(self):
+        return self._go("list", {"cards": [{"href": "/tips/kupon/1/x/y", "text": "Tips 4"}]})
+
+    def read_coupon(self, url):
+        return self._go("coupon", {"text": "Kampe", "title": "t", "crowd_on": True})
+
+    def read_results(self):
+        return self._go("results", {"coupons": []})
+
+
+PLAN = {"paused": False, "pause_seconds": 5, "items": [
+    {"kind": "list", "url": "https://danskespil.dk/tips"},
+    {"kind": "coupon", "id": 7, "url": "https://danskespil.dk/tips/kupon/7/x/y"},
+    {"kind": "results", "url": "https://danskespil.dk/tips/resultater"}]}
+
+
+def test_a_round_reads_each_item_and_hands_it_in():
+    app, reader, sleeps = FakeApp(PLAN), FakeReader(), []
+    watch.run_round(app, reader, sleep=sleeps.append)
+    assert [p for p, _ in app.posts] == ["/api/watch/list", "/api/watch/coupon", "/api/watch/results", "/api/watch/heartbeat"]
+    assert app.posts[1][1] == {"id": 7, "text": "Kampe", "title": "t"}
+    assert sleeps == [5, 5]
+
+
+def test_a_block_is_reported_once_and_ends_the_round():
+    app, reader = FakeApp(PLAN), FakeReader(fail={"coupon": watch.Blocked("bot check")})
+    watch.run_round(app, reader, sleep=lambda s: None)
+    assert [p for p, _ in app.posts] == ["/api/watch/list", "/api/watch/trouble"]
+    assert app.posts[1][1] == {"cause": "blocked", "detail": "bot check"}
+    assert reader.read == ["list", "coupon"]
+
+
+def test_a_page_that_fails_to_load_doesnt_stop_the_round():
+    app, reader = FakeApp(PLAN), FakeReader(fail={"coupon": TimeoutError("60 s")})
+    watch.run_round(app, reader, sleep=lambda s: None)
+    assert [p for p, _ in app.posts] == ["/api/watch/list", "/api/watch/results", "/api/watch/heartbeat"]
+
+
+def test_a_paused_plan_reads_nothing_but_beats():
+    app, reader = FakeApp({"paused": True, "pause_seconds": 5, "items": []}), FakeReader()
+    watch.run_round(app, reader, sleep=lambda s: None)
+    assert reader.read == [] and [p for p, _ in app.posts] == ["/api/watch/heartbeat"]
+
+
+def test_a_block_the_app_cant_take_is_kept_for_later():
+    app, reader = FakeApp(PLAN, fail_on={"/api/watch/trouble"}), FakeReader(fail={"list": watch.Blocked("HTTP 403")})
+    with pytest.raises(watch.AppDown) as e:
+        watch.run_round(app, reader, sleep=lambda s: None)
+    assert e.value.trouble == {"cause": "blocked", "detail": "HTTP 403"} and reader.read == ["list"]
+
+
+def test_main_hands_in_a_kept_block_before_reading_again(monkeypatch):
+    import threading
+
+    stop = threading.Event()
+    rounds = []
+
+    class App(FakeApp):
+        calls = 0
+
+        def post(self, path, body):
+            App.calls += 1
+            if path == "/api/watch/trouble" and App.calls == 1:
+                raise watch.AppDown("down")
+            return super().post(path, body)
+
+    app = App({"paused": True, "pause_seconds": 5, "items": []})
+
+    def run_round(a, r, sleep=None):
+        rounds.append([p for p, _ in a.posts])
+        if len(rounds) == 1:
+            raise watch.AppDown("down", trouble={"cause": "blocked", "detail": "bot check"})
+        stop.set()
+
+    monkeypatch.setattr(watch, "run_round", run_round)
+    watch.main(stop=stop, app=app, reader=FakeReader(), wait=lambda s: None)
+    assert app.posts[0] == ("/api/watch/trouble", {"cause": "blocked", "detail": "bot check"})
+    assert rounds[1] == ["/api/watch/trouble"]  # handed in before the next round read anything
+
+
+# ---------------------------------------------------------- crowd switch
+SETTINGS_PAGE = """<main><button id="s">Kuponindstillinger</button>
+<div id="panel" hidden><label class="row"><span class="label">Andre tippere %</span>
+<label class="sw"><input type="checkbox" style="display:none"><span class="knob"></span></label></label></div>
+<script>document.getElementById('s').onclick = () => { document.getElementById('panel').hidden = false; };</script></main>"""
+
+
+def test_the_crowd_switch_is_turned_on(chrome_page):
+    chrome_page.set_content(SETTINGS_PAGE)
+    assert watch.switch_crowd_on(chrome_page) is True
+    assert chrome_page.locator("input[type=checkbox]").is_checked()
+    assert watch.switch_crowd_on(chrome_page) is True  # already on: stays on
+
+
+def test_no_switch_on_the_page(chrome_page):
+    chrome_page.set_content("<main>Kampe</main>")
+    assert watch.switch_crowd_on(chrome_page) is False
