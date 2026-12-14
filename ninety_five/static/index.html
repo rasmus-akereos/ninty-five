@@ -390,6 +390,7 @@ a.bookmarklet { display: inline-block; padding: 3px 12px; border-radius: 999px; 
 </main>
 <datalist id="teams"></datalist>
 
+<script src="/tips_results_read.js"></script>
 <script>
 const MAIN_GROUPS = [
   ["1X2", ["1", "X", "2"]],
@@ -934,9 +935,9 @@ function bookmarkletCode() {
 }
 
 // The results bookmark: on danskespil.dk/tips/resultater it opens this app in
-// the "ninety-five" window, opens every coupon shown, reads pool, prize groups
-// and per match the tippers' and trend shares and the sign that came in, and
-// hands them to the app with postMessage (three months of coupons is too much
+// the "ninety-five" window, reads every coupon shown with n95ReadTipsResults
+// (tips_results_read.js: pool, prize groups and per match the tippers' and
+// trend shares and the sign that came in), and hands them to the app with postMessage (three months of coupons is too much
 // for a URL). It is written without comments or line-dependent syntax: it
 // becomes one line.
 function tipsResultsReader(origin) {
@@ -945,35 +946,10 @@ function tipsResultsReader(origin) {
     b.style.cssText = "position:fixed;top:10px;right:10px;z-index:2147483647;background:#1a1a1a;color:#fff;padding:10px 14px;border-radius:8px;font:14px sans-serif";
     document.body.appendChild(b); } b.textContent = "ninety-five: " + t; };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  const OUT = "[class*=poolsResultEventRowOutcomeName]";
   (async () => {
-    const heads = [...document.querySelectorAll("[class^=resultedPoolDetails-]")];
     if (!w) { say("the browser blocked the ninety-five window. Allow pop-ups for danskespil.dk and click again."); return; }
-    if (!heads.length) { say("no results here. Open danskespil.dk/tips/resultater and press Opdatér first."); return; }
-    const out = [];
-    for (let i = 0; i < heads.length; i++) {
-      const h = heads[i], head = h.innerText.split("\n").map(x => x.trim()).filter(Boolean);
-      if (/m.ljagt/i.test(head.join(" "))) continue;
-      say("reading " + (i + 1) + " of " + heads.length);
-      const box = h.parentElement;
-      if (!box.querySelector(OUT)) { h.click(); for (let k = 0; k < 50 && !box.querySelector(OUT); k++) await sleep(150); await sleep(250); }
-      const txt = box.innerText.replace(/[\u00a0\u202f]/g, " ");
-      const pool = (txt.match(/Præmiepulje ([\d.,]+) kr/) || [])[1] || null;
-      const prizes = [...txt.matchAll(/^(\d+)\t([\d.]+)\t([\d.,]+) kr/gm)].map(m => [+m[1], +m[2].replace(/\./g, ""), m[3]]);
-      const matches = []; let row = null, cur = null;
-      for (const n of box.querySelectorAll(OUT)) {
-        let col = n.parentElement; while (col && col !== box && !/%/.test(col.innerText)) col = col.parentElement;
-        if (!col || col === box) continue;
-        if (col.parentElement !== row) { row = col.parentElement; let mr = row; while (mr && mr !== box && !/Andre tippere/.test(mr.innerText)) mr = mr.parentElement;
-          const ml = (mr || row).innerText.split("\n").map(x => x.trim()).filter(Boolean);
-          const two = ml[2] && !/^Andre tippere$/i.test(ml[2]);
-          cur = { home: ml[1] || null, away: two ? ml[2] : null, signs: "", crowd: [], trend: [], win: -1 }; matches.push(cur); }
-        const pc = col.innerText.match(/\d+(?=%)/g) || [];
-        if (n.className.includes("winPools")) cur.win = cur.signs.length;
-        cur.signs += n.textContent.trim().toUpperCase(); cur.crowd.push(pc[0] != null ? +pc[0] : null); cur.trend.push(pc[1] != null ? +pc[1] : null);
-      }
-      if (matches.length) out.push({ name: head[0] || "", game: head[1] || "", date: head[2] || "", pool, prizes, matches });
-    }
+    if (!document.querySelector("[class^=resultedPoolDetails-]")) { say("no results here. Open danskespil.dk/tips/resultater and press Opdatér first."); return; }
+    const out = await n95ReadTipsResults(say);
     const id = String(Date.now());
     let done = false;
     window.addEventListener("message", e => { if (e.origin === origin && e.data && e.data.type === "n95-tips-stored" && e.data.id === id) {
@@ -985,7 +961,9 @@ function tipsResultsReader(origin) {
 }
 function tipsResultsBookmark() {
   // Percent-encoded: a javascript: link is percent-decoded before it runs, and the code has % and æ in it.
-  return "javascript:" + encodeURIComponent("(" + tipsResultsReader.toString().replace(/\n\s*/g, " ") + ")(" + JSON.stringify(location.origin) + ")");
+  // The reading itself (n95ReadTipsResults, in tips_results_read.js) is shared with the watcher.
+  const code = n95ReadTipsResults.toString() + ";(" + tipsResultsReader.toString() + ")(" + JSON.stringify(location.origin) + ")";
+  return "javascript:" + encodeURIComponent(code.replace(/\n\s*/g, " "));
 }
 
 let tipsKinds = [], tipsKindsReady = Promise.resolve();
