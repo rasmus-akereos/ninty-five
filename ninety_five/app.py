@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import (alerts, fixtures, implied, import_odds, scheduler, service, sharp_odds, stats, tips, tips_results, track, tuning,
+from . import (alerts, fixtures, implied, import_odds, scheduler, service, sharp_odds, stats, tips, tips_results, tips_watch, track, tuning,
                uefa, us_sports, validate)
 from .model import COMBO_SEP, DixonColes, combo_probability, markets, overlap
 from .history import HistoryStore
@@ -220,10 +220,10 @@ class TipsResultsIn(BaseModel):
     coupons: list[dict] = Field(max_length=5000)
 
 
-@app.post("/api/tips/results")
-def tips_results_import(req: TipsResultsIn) -> dict:
-    """Finished coupons from Danske Spil's results page (the results bookmark)."""
-    rows = [tips_results.normalise(c) if isinstance(c, dict) else None for c in req.coupons]
+def import_tips_results(coupons: list) -> dict:
+    """Finished coupons from Danske Spil's results page (the results bookmark
+    or the watcher): stored, and the played coupons they decide settled."""
+    rows = [tips_results.normalise(c) if isinstance(c, dict) else None for c in coupons]
     good = [r for r in rows if r]
     now = pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds")
     added = history.save_tips_results(good, now)
@@ -237,6 +237,12 @@ def tips_results_import(req: TipsResultsIn) -> dict:
             raised += 1
     return {"added": added, "skipped": len(rows) - len(good), "total": len(history.tips_results()),
             "settled": len(settled), "alerts": raised}
+
+
+@app.post("/api/tips/results")
+def tips_results_import(req: TipsResultsIn) -> dict:
+    """Finished coupons from Danske Spil's results page (the results bookmark)."""
+    return import_tips_results(req.coupons)
 
 
 @app.get("/api/tips/results")
@@ -390,6 +396,125 @@ def alerts_test() -> dict:
     if row is None:  # two presses within the same second
         raise HTTPException(409, "A test alert was sent a moment ago")
     return {"alert": row}
+
+
+# ------------------------------------------------------------- the watcher
+# `ninety-five watch` (watch.py) reads Danske Spil's pages and hands them in
+# here; tips_watch.py decides what they mean. An odd reading must never break
+# the watcher's round, so these answer 200 with ok: false instead of raising.
+def _watch(fn, *args) -> dict:
+    try:
+        return fn(*args)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.warning("watcher reading not taken: %s", exc, exc_info=True)
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+class WatchCard(BaseModel):
+    href: str | None = None
+    text: str = Field("", max_length=2000)
+
+
+class WatchListIn(BaseModel):
+    cards: list[WatchCard] = Field(max_length=200)
+
+
+class WatchCouponIn(BaseModel):
+    id: int
+    text: str = Field(max_length=60_000)
+    title: str = Field("", max_length=500)
+
+
+class WatchTroubleIn(BaseModel):
+    cause: str = Field(pattern="^blocked$")
+    detail: str = Field(max_length=200)
+
+
+def _now() -> pd.Timestamp:
+    return pd.Timestamp.now(tz="UTC")
+
+
+@app.get("/api/watch/plan")
+def watch_plan() -> dict:
+    """What the watcher should read now (tips_watch.PACES)."""
+    return tips_watch.reading_list(history, _now())
+
+
+@app.post("/api/watch/list")
+def watch_list(req: WatchListIn) -> dict:
+    return _watch(tips_watch.take_list, history, [c.model_dump() for c in req.cards], _now())
+
+
+@app.post("/api/watch/coupon")
+def watch_coupon(req: WatchCouponIn) -> dict:
+    if history.open_coupon(req.id) is None:
+        raise HTTPException(404, "Not a coupon on the list")
+    return _watch(tips_watch.take_coupon, history, req.id, req.text, req.title, _now())
+
+
+@app.post("/api/watch/results")
+def watch_results(req: TipsResultsIn) -> dict:
+    def take() -> dict:
+        r = import_tips_results(req.coupons)
+        tips_watch.results_done(history, len(req.coupons), _now())
+        return r
+    return _watch(take)
+
+
+@app.post("/api/watch/heartbeat")
+def watch_heartbeat() -> dict:
+    tips_watch.heartbeat(history, _now())
+    return {"ok": True}
+
+
+@app.post("/api/watch/trouble")
+def watch_trouble(req: WatchTroubleIn) -> dict:
+    tips_watch.blocked(history, req.detail, _now())
+    return {"ok": True}
+
+
+def _watch_view() -> dict:
+    today = _now().tz_convert(tips_watch.TZ).normalize().tz_convert("UTC").isoformat(timespec="seconds")
+    open_ = [{**{k: v for k, v in o.items() if k != "reading"}, "read": bool(o["reading"])}
+             for o in history.open_coupons(today)]
+    return {"state": tips_watch.state(history), "open": open_}
+
+
+@app.get("/api/watch")
+def watch_view() -> dict:
+    """The watcher's state and today's and later open coupons, for the page."""
+    return _watch_view()
+
+
+@app.post("/api/watch/pause")
+def watch_pause() -> dict:
+    tips_watch.pause(history, "paused in the app")
+    return _watch_view()
+
+
+@app.post("/api/watch/resume")
+def watch_resume() -> dict:
+    tips_watch.resume(history)
+    return _watch_view()
+
+
+@app.get("/api/tips/open/{open_id}")
+def tips_open(open_id: int) -> dict:
+    """An open coupon as the watcher last read it, in the shape the bookmark
+    import gives, so the Tips tab loads it the same way."""
+    row = history.open_coupon(open_id)
+    if row is None or not row["reading"]:
+        raise HTTPException(404, "That coupon hasn't been read yet")
+    return {"tips": row["reading"], "read_at": row["read_at"], "url": row["url"]}
+
+
+@app.get("/tips_results_read.js")
+def tips_results_reader() -> FileResponse:
+    """The results-page reader, shared by the results bookmark and the watcher."""
+    return FileResponse(STATIC / "tips_results_read.js", media_type="text/javascript",
+                        headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/track-record")

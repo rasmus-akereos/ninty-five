@@ -718,3 +718,78 @@ def test_a_wrong_ntfy_address_is_told_to_the_page(client, monkeypatch):
     r = client.get("/api/alerts")
     assert r.status_code == 200
     assert r.json()["delivery"]["configured"] is False and "NINETY_FIVE_NTFY_URL" in r.json()["delivery"]["problem"]
+
+
+# ------------------------------------------------------------------ watcher
+import json as _json  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+
+_DATA = _Path(__file__).parent / "data"
+_TITLE = "Spil Tips 13 eller Tips 12 -APP_POOLS_SEO_PAGE_TITLE_POOL"
+
+
+def _cards():
+    return _json.loads((_DATA / "danskespil_tips_list.json").read_text())
+
+
+def test_watcher_hands_in_the_list_and_a_coupon(client):
+    r = client.post("/api/watch/list", json={"cards": _cards()}).json()
+    assert r["cards"] == 5 and len(r["new"]) == 5
+    text = (_DATA / "danskespil_tips_coupon_crowd.txt").read_text()
+    r = client.post("/api/watch/coupon", json={"id": 1020794, "text": text, "title": _TITLE}).json()
+    assert r["read"] is True
+    got = client.get("/api/tips/open/1020794").json()
+    assert got["tips"]["game"] == "Tips 13" and len(got["tips"]["matches"]) == 13
+    assert got["tips"]["matches"][0]["crowd"] == [74, 17, 9]
+    w = client.get("/api/watch").json()
+    assert [o["name"] for o in w["open"]][:1] == ["Mandagstips"] and w["state"]["last"]["coupon"]
+    assert "reading" not in w["open"][0] and w["open"][0]["read"] is True
+
+
+def test_a_coupon_not_on_the_list_is_refused(client):
+    assert client.post("/api/watch/coupon", json={"id": 1, "text": "x", "title": ""}).status_code == 404
+    assert client.get("/api/tips/open/1").status_code == 404
+
+
+def test_pause_and_resume_the_watcher(client):
+    client.post("/api/watch/list", json={"cards": _cards()})
+    assert client.post("/api/watch/pause").json()["state"]["paused"] is True
+    assert client.get("/api/watch/plan").json()["items"] == []
+    client.post("/api/watch/resume")
+    assert client.get("/api/watch/plan").json()["items"]
+
+
+def test_a_block_pauses_and_raises_one_alert(client):
+    client.post("/api/watch/trouble", json={"cause": "blocked", "detail": "bot check"})
+    client.post("/api/watch/trouble", json={"cause": "blocked", "detail": "bot check"})
+    w = client.get("/api/watch").json()
+    assert w["state"]["paused"] and w["state"]["reason"] == "bot check"
+    assert [a["kind"] for a in client.get("/api/alerts").json()["alerts"]] == ["trouble"]
+
+
+def test_heartbeat_is_kept(client):
+    assert client.post("/api/watch/heartbeat").json() == {"ok": True}
+    assert client.get("/api/watch").json()["state"]["heartbeat"]
+
+
+def test_watcher_results_are_imported_and_none_counts_as_unreadable(client):
+    assert client.post("/api/watch/results", json={"coupons": []}).json()["added"] == 0
+    assert client.get("/api/watch").json()["state"]["fails"]["results"] == 1
+
+
+def test_an_odd_reading_never_breaks_the_watcher(client, monkeypatch):
+    from ninety_five import tips_watch
+
+    def boom(*a, **k):
+        raise RuntimeError("odd page")
+
+    monkeypatch.setattr(tips_watch, "take_list", boom)
+    r = client.post("/api/watch/list", json={"cards": _cards()})
+    assert r.status_code == 200 and r.json() == {"ok": False, "error": "RuntimeError: odd page"}
+
+
+def test_the_results_reader_script_is_served(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod, "STATIC", tmp_path)
+    (tmp_path / "tips_results_read.js").write_text("async function n95ReadTipsResults(say) { return []; }")
+    r = client.get("/tips_results_read.js")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/javascript")
