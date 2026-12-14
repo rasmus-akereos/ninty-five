@@ -98,6 +98,11 @@ button.small { padding: 4px 10px; font-size: 12px; border-radius: 999px; }
 #tips-alerts .setrow { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
 #tips-alerts label.check { display: inline-flex; align-items: center; gap: 6px; }
 #tips-alerts label.check input { width: auto; min-height: 0; margin: 0; }
+#tips-watch { margin: 4px 0 12px; font-size: 13px; }
+#tips-watch .watchline { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
+#tips-watch .open { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; padding: 4px 0; border-top: 1px solid color-mix(in srgb, var(--muted) 25%, transparent); }
+#tips-watch .open .what { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+#tips-watch .open .when { color: var(--muted); white-space: nowrap; }
 tr.flash td { background: var(--warn-bg); transition: background .3s; }
 .note { background: var(--warn-bg); color: var(--text); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); padding: 8px 12px; border-radius: 10px; margin: 8px 0; font-size: 13px; }
 details summary { cursor: pointer; color: var(--muted); }
@@ -344,6 +349,7 @@ a.bookmarklet { display: inline-block; padding: 3px 12px; border-radius: 999px; 
   <section>
     <div class="board-head"><h2>Tips</h2><span class="muted" id="tips-title">Pool coupons: you play against the other tippers.</span></div>
     <div id="tips-alerts"></div>
+    <div id="tips-watch"></div>
     <div class="tipsbar">
       <div><label for="tips-pool" title="The amount at the top of the coupon when it guarantees the pool (Tips 4–5: 7.500 / 10.000 / 15.000 kr.)">Guaranteed pool (kr)</label><input id="tips-pool" inputmode="decimal" autocomplete="off" placeholder="none"></div>
       <div><label for="tips-rows" title="How many rows the others play on this kind of coupon, estimated from past results (bookmark below). Empty: worked out from the pool instead.">Rows sold (estimate)</label><input id="tips-rows" inputmode="decimal" autocomplete="off" placeholder="from results"></div>
@@ -1032,6 +1038,14 @@ async function handleImport() {
     history.replaceState(null, "", location.pathname);
     showTab("tips");
     tipsShowCoupon(toCoupon[1]);
+    return;
+  }
+  // A link from a "worth playing" alert: that open coupon, loaded.
+  const toOpen = location.hash.match(/^#tips-open=(\d+)$/);
+  if (toOpen) {
+    history.replaceState(null, "", location.pathname);
+    showTab("tips");
+    tipsOpenCoupon(toOpen[1]);
     return;
   }
   if (!location.hash.startsWith("#import=")) return;
@@ -1991,7 +2005,7 @@ async function loadTipsAlerts(force) {
   const state = d.problem ? d.problem : d.configured ? "" : "Not sent anywhere yet: ntfy isn't set up (docs/notifications.md).";
   const list = r.alerts.slice(0, 10).map(a => `<div class="alert"><span class="when">${esc(alertWhen(a.created_at))}</span>
       <span class="what"><b>${esc(a.title)}</b> ${esc(a.body)}${a.state === "waiting" ? ` <span class="muted">(not sent yet)</span>` : a.state === "failed" ? ` <span class="neg">(not delivered)</span>` : ""}</span>
-      ${a.coupon_id ? `<a href="#tips-coupon=${a.coupon_id}">Open</a>` : ""}</div>`).join("");
+      ${a.coupon_id ? `<a href="#tips-coupon=${a.coupon_id}">Open</a>` : a.open_id ? `<a href="#tips-open=${a.open_id}">Open</a>` : ""}</div>`).join("");
   const wasOpen = box.querySelector("details")?.open;
   box.innerHTML = `<div class="board-head"><b>Alerts</b>${state ? `<span class="muted">${esc(state)}</span>` : ""}</div>
     ${list || `<p class="muted" style="margin:4px 0">No alerts yet.</p>`}
@@ -2019,7 +2033,46 @@ async function loadTipsAlerts(force) {
     loadTipsAlerts(true);
   };
 }
-setInterval(() => { if (!$("tab-tips").hidden && !document.hidden) loadTipsAlerts(); }, 60000);
+setInterval(() => { if (!$("tab-tips").hidden && !document.hidden) { loadTipsAlerts(); loadTipsWatch(); } }, 60000);
+
+// The watcher (ninety-five watch) reads Danske Spil by itself: whether it is
+// running, when it last read each kind of page, and the open coupons it read.
+const watchHM = iso => new Date(iso).toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Copenhagen" });
+const watchDay = iso => {
+  const d = new Date(iso), fmt = x => x.toLocaleDateString("da-DK", { timeZone: "Europe/Copenhagen" });
+  return fmt(d) === fmt(new Date()) ? watchHM(iso) : d.toLocaleString("da-DK", { weekday: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Copenhagen" });
+};
+const WATCH_KINDS = { list: "list", coupon: "coupon pages", results: "results" };
+async function loadTipsWatch() {
+  const box = $("tips-watch");
+  let r;
+  try { r = await api("/api/watch"); } catch (e) { box.innerHTML = `<div class="note">${esc(`Watcher: ${e.message}`)}</div>`; return; }
+  const st = r.state, hb = st.heartbeat;
+  const silent = hb && Date.now() - new Date(hb).getTime() > 20 * 60 * 1000;
+  const status = st.paused ? `paused: ${esc(st.reason || "")}` : !hb ? "not seen yet (is ninety-five-watch running?)"
+    : silent ? `<span class="neg">silent since ${esc(watchHM(hb))}</span>` : "running";
+  const last = Object.entries(WATCH_KINDS).filter(([k]) => st.last[k]).map(([k, label]) => `${label} ${esc(watchHM(st.last[k]))}`).join(" · ");
+  const stopped = Object.keys(st.kind_paused || {}).map(k => `${WATCH_KINDS[k] || k} paused: ${esc(st.kind_paused[k])}`).join(" · ");
+  const open = r.open.filter(o => !o.closed);
+  const rows = open.map(o => `<div class="open"><span class="what"><b>${esc(o.name || "?")}</b> ${esc(o.game || "")}${o.pool ? ` · ${tipsKr(o.pool)}` : ""}</span>
+      <span class="when">${o.closes ? `closes ${esc(watchDay(o.closes))}` : "time not known"} · ${o.read ? `read ${esc(watchHM(o.read_at))}` : "not read yet"}</span>
+      ${o.read ? `<button class="small" data-open="${o.id}">Load</button>` : ""}</div>`).join("");
+  box.innerHTML = `<div class="watchline"><b>Watcher:</b> <span>${status}</span>${last ? `<span class="muted">${last}</span>` : ""}
+      ${st.paused || stopped ? `<button class="small" id="watch-resume">Resume</button>` : hb ? `<button class="small" id="watch-pause">Pause</button>` : ""}</div>
+    ${stopped ? `<div class="muted">${stopped}</div>` : ""}
+    ${open.length ? `<details${box.querySelector("details")?.open ? " open" : ""}><summary>Open coupons (${open.length})</summary>${rows}</details>` : ""}`;
+  const act = async path => { try { await api(path, { method: "POST" }); } catch (e) { tipsAlertsNote = e.message; } loadTipsWatch(); };
+  if ($("watch-pause")) $("watch-pause").onclick = () => act("/api/watch/pause");
+  if ($("watch-resume")) $("watch-resume").onclick = () => act("/api/watch/resume");
+  box.querySelectorAll("[data-open]").forEach(b => b.onclick = () => tipsOpenCoupon(b.dataset.open));
+}
+async function tipsOpenCoupon(id) {
+  let r;
+  try { r = await api(`/api/tips/open/${id}`); } catch (e) { $("tips-msg").innerHTML = `<div class="note">${esc(e.message)}</div>`; return; }
+  await tipsImport(r.tips);
+  $("tips-msg").insertAdjacentHTML("afterbegin", `<div class="note">${esc(`Loaded from the watcher's reading of ${watchHM(r.read_at)}.`)}</div>`);
+  $("tips-matches").scrollIntoView({ block: "start" });
+}
 async function tipsShowCoupon(id) {
   await loadTipsLog();
   const row = $("tips-coupon-" + id);
@@ -2039,7 +2092,7 @@ function showTab(name) {
   $("tab-us").hidden = name !== "us";
   $("tab-tips").hidden = name !== "tips";
   document.body.dataset.tab = name;
-  if (name === "tips") { renderTips(); loadTipsLog(); loadTipsKinds(); loadTipsAlerts(); }
+  if (name === "tips") { renderTips(); loadTipsLog(); loadTipsKinds(); loadTipsAlerts(); loadTipsWatch(); }
   if (name === "us") loadUs();
   store.set("tab", name);
   if (name === "stats") loadStats();
