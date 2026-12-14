@@ -898,3 +898,11 @@ def test_watch_oddset_match_unpriceable_team_still_stores(client, monkeypatch):
 def test_stats_value_alerts(client):
     assert client.get("/api/stats/value-alerts").json() == {"alerts": 0, "checked": 0, "still_value": 0,
                                                              "median_age_hours": None, "rows": []}
+
+
+def test_board_rows_carry_oddset_read_at(client):
+    app_mod.history.save_board([_row()], pd.Timestamp.now(tz="UTC").isoformat())
+    assert "oddset_read_at" not in client.get("/api/fixtures").json()["fixtures"][0]
+    app_mod.history.save_oddset_events([{"match_key": "fd:1", "event_id": "1", "url": "u", "league": "x"}], "t")
+    app_mod.history.mark_oddset_read("fd:1", "morning", "2026-12-14", "2026-12-14T08:05:00+00:00")
+    assert client.get("/api/fixtures").json()["fixtures"][0]["oddset_read_at"] == "2026-12-14T08:05:00+00:00"

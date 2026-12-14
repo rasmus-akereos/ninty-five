@@ -53,6 +53,40 @@ on 2026-12-14: every page answered normally, with no bot check.
   the reader is fixed.
 - **Pause** on the Tips tab stops reading for as long as you like.
 
+## Oddset: big-league prices
+
+The watcher also reads Danske Spil's regular odds (Oddset) for board matches
+in the Premier League, La Liga, Serie A, Bundesliga, Ligue 1, the Superliga,
+the Champions League and the Europa League (`oddset_watch.WANTED`). The
+Conference League isn't read: The Odds API has no Pinnacle prices for it.
+
+| Page | When |
+|---|---|
+| The football competitions list | once a day between 06:30 and 23:00, and again (at most every 6 h) when a wanted league has no known page |
+| A wanted league's page | every 6 h between 06:30 and 23:00, while the board has a match of it in the next 3 days |
+| A board match's page | three times: a morning read once that day's Pinnacle prices are in (from 07:00, at the latest 09:00), then about 3 h and about 1 h before kick-off (±20 min). Never after kick-off, at most 6 match pages a round |
+
+Each match on a league page is tied to its board match by the teams in its
+address. A match page whose title names other teams stores nothing. Every
+price read is stored as if imported with the bookmark (marked as the
+watcher's), so the board, the evaluation and Statistics → "Where Danske Spil
+is soft" fill up by themselves; the match card says "Oddset read HH:MM".
+
+**Value alerts.** After each match page, its prices are judged against the
+Pinnacle prices the daily fetch already stored, with the board's own bet rule
+(3% better than Pinnacle's fair price, sharp or implied basis only). A market
+worth betting raises one Value alert, loud outside quiet hours, and another
+only if it later becomes worth 3 points more. The text gives how old the
+Pinnacle price is. **No Odds API credits are spent.** Statistics → "Value
+alerts" counts how often Pinnacle's next price still agreed: the case for or
+against paying for fresher prices.
+
+**Switching it off.** "Read Oddset" in the Watcher box turns the Oddset
+reading off without stopping Tips; Resume doesn't turn it back on. The Value
+alerts have their own switch in the alert settings. Blocks and unreadable
+pages are handled as for Tips; one odd match page doesn't stop the rest, three
+different ones in a row do.
+
 ## Running it
 
 ```bash

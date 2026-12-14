@@ -129,9 +129,12 @@ def _stored_board(days: int, min_edge: float) -> dict:
     stale = fetched is None or pd.Timestamp.now(tz="UTC") - pd.Timestamp(fetched) > STALE_AFTER
     checks = history.validation()
     rows = []
+    oddset = history.oddset_events()
     for r in service.with_min_odds(history.board(days), min_edge):
         note = validate.unproven(r, checks)
         r = {**r, "unproven": note} if note else r
+        if (oddset.get(r["key"]) or {}).get("read_at"):
+            r = {**r, "oddset_read_at": oddset[r["key"]]["read_at"]}
         if uefa.EUROPEAN_ONLY in (r.get("leagues") or []):  # the stored board keeps leagues, not the flag
             r = {**r, "european_only": True}
         rows.append(r)

@@ -717,10 +717,18 @@ function matchCard(f) {
       <div class="teams">
         <div class="team"><span class="name">${esc(f.home)}</span>${dots(f.home, form.home)}</div>
         <div class="team"><span class="name">${esc(f.away)}</span>${dots(f.away, form.away)}</div>
-        <div class="meta">${esc(f.detail || f.competition)}${f.neutral ? " · neutral venue" : ""} ${thin} ${unproven} ${placed}</div>
+        <div class="meta">${esc(f.detail || f.competition)}${f.neutral ? " · neutral venue" : ""}${f.oddset_read_at ? ` · <span class="muted" title="The watcher's last read of this match on Oddset">Oddset read ${esc(watchHM(f.oddset_read_at))}</span>` : ""} ${thin} ${unproven} ${placed}</div>
       </div>
       <div class="prices">${prices}</div>
     </div>${isOpen ? foldRow() : ""}</div>`;
+}
+
+async function openMatchFromAlert(key) {
+  showTab("matches");
+  for (let i = 0; i < 40 && !board.find(x => x.key === key); i++) await new Promise(r => setTimeout(r, 250));
+  if (!board.find(x => x.key === key)) return;  // kicked off since the alert: the board is enough
+  if (!open || open.key !== key) toggle(key);
+  document.querySelector(`#board .match[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "start" });
 }
 
 function unprovenTip(u) {
@@ -1038,6 +1046,13 @@ async function handleImport() {
     history.replaceState(null, "", location.pathname);
     showTab("tips");
     tipsShowCoupon(toCoupon[1]);
+    return;
+  }
+  // A link from a Value alert: the Matches tab, with that match open.
+  const toMatch = location.hash.match(/^#match=(.+)$/);
+  if (toMatch) {
+    history.replaceState(null, "", location.pathname);
+    openMatchFromAlert(decodeURIComponent(toMatch[1]));
     return;
   }
   // A link from a "worth playing" alert: that open coupon, loaded.
@@ -1422,7 +1437,9 @@ function renderBetting(s) {
     <div class="stats-grid"><div>${profitChart(s.curve)}</div><div>${dayChart(s.days)}</div></div>
     <div class="stats-grid tables">${groupTable("By league", "League", s.by_league)}${groupTable("By market", "Market", s.by_market)}${groupTable("By odds", "Odds", s.by_odds)}</div>
     <p class="muted" style="font-size:12px">Per-day figures are averages over days you placed bets. Tables cover settled bets; faded rows have fewer than 10.</p>
-    <div id="soft"><span class="muted">Loading Danske Spil vs Pinnacle…</span></div>`;
+    <div id="soft"><span class="muted">Loading Danske Spil vs Pinnacle…</span></div>
+    <div id="value-tally"></div>`;
+  api("/api/stats/value-alerts").then(renderValueTally).catch(() => {});
   api("/api/stats/soft").then(renderSoft).catch(e => { if ($("soft")) $("soft").innerHTML = `<div class="note">${esc(e.message)}</div>`; });
 }
 
@@ -1436,6 +1453,15 @@ function softTable(title, col, rows) {
       <td>${pct(g.above, 0)}</td><td>${signedPct(g.best)}</td></tr>`).join("")}
   </table></div></div>`;
 }
+function renderValueTally(t) {
+  const box = $("value-tally");
+  if (!box) return;
+  const checked = t.checked ? `Pinnacle's next price still agreed on ${t.still_value} of ${t.checked} checked` : "none checked against a later Pinnacle price yet";
+  const age = t.median_age_hours != null ? `; the Pinnacle price was a median ${t.median_age_hours.toFixed(1)} h old` : "";
+  box.innerHTML = `<h3>Value alerts</h3><p class="muted">${t.alerts ? `${t.alerts} alert${t.alerts === 1 ? "" : "s"} in 30 days; ${checked}${age}.`
+    : "No Value alerts in the last 30 days."} This is the case for or against fresher Pinnacle prices.</p>`;
+}
+
 function renderSoft(r) {
   if (!$("soft")) return;
   if (!r.n) { $("soft").innerHTML = `<h3 class="sub">Where Danske Spil is soft</h3><p class="muted">No Danske Spil prices on matches with Pinnacle prices yet. Type odds on the board after a refresh and they'll show up here.</p>`; return; }
@@ -2005,7 +2031,8 @@ async function loadTipsAlerts(force) {
   const state = d.problem ? d.problem : d.configured ? "" : "Not sent anywhere yet: ntfy isn't set up (docs/notifications.md).";
   const list = r.alerts.slice(0, 10).map(a => `<div class="alert"><span class="when">${esc(alertWhen(a.created_at))}</span>
       <span class="what"><b>${esc(a.title)}</b> ${esc(a.body)}${a.state === "waiting" ? ` <span class="muted">(not sent yet)</span>` : a.state === "failed" ? ` <span class="neg">(not delivered)</span>` : ""}</span>
-      ${a.coupon_id ? `<a href="#tips-coupon=${a.coupon_id}">Open</a>` : a.open_id ? `<a href="#tips-open=${a.open_id}">Open</a>` : ""}</div>`).join("");
+      ${a.coupon_id ? `<a href="#tips-coupon=${a.coupon_id}">Open</a>` : a.open_id ? `<a href="#tips-open=${a.open_id}">Open</a>`
+        : a.match_key ? `<a href="#match=${encodeURIComponent(a.match_key)}">Open</a>` : ""}</div>`).join("");
   const wasOpen = box.querySelector("details")?.open;
   box.innerHTML = `<div class="board-head"><b>Alerts</b>${state ? `<span class="muted">${esc(state)}</span>` : ""}</div>
     ${list || `<p class="muted" style="margin:4px 0">No alerts yet.</p>`}
@@ -2014,6 +2041,7 @@ async function loadTipsAlerts(force) {
       <div class="setrow"><label>Quiet from <input type="time" id="alert-quiet-from" value="${esc(s.quiet_from)}"></label>
         <label>to <input type="time" id="alert-quiet-to" value="${esc(s.quiet_to)}"></label>
         <span class="muted">Danish time. Alerts in quiet hours arrive without sound.</span></div>
+      <div class="setrow"><label class="check"><input type="checkbox" id="alert-kind-value"${s.kinds.value ? " checked" : ""}> Value bets on Oddset</label></div>
       <div class="setrow"><label class="check"><input type="checkbox" id="alert-kind-paid"${s.kinds.paid ? " checked" : ""}> A played coupon paid</label>
         <button class="small" id="alert-test">Send a test alert</button></div>
     </details>`;
@@ -2027,6 +2055,7 @@ async function loadTipsAlerts(force) {
   $("alert-quiet-from").onchange = e => e.target.value && save({ quiet_from: e.target.value });
   $("alert-quiet-to").onchange = e => e.target.value && save({ quiet_to: e.target.value });
   $("alert-kind-paid").onchange = e => save({ kinds: { paid: e.target.checked } });
+  $("alert-kind-value").onchange = e => save({ kinds: { value: e.target.checked } });
   $("alert-test").onclick = async () => {
     try { await api("/api/alerts/test", { method: "POST" }); tipsAlertsNote = ""; }
     catch (e) { tipsAlertsNote = e.message; }
@@ -2060,11 +2089,23 @@ async function loadTipsWatch() {
   box.innerHTML = `<div class="watchline"><b>Watcher:</b> <span>${status}</span>${last ? `<span class="muted">${last}</span>` : ""}
       ${st.paused || stopped ? `<button class="small" id="watch-resume">Resume</button>` : hb ? `<button class="small" id="watch-pause">Pause</button>` : ""}</div>
     ${stopped ? `<div class="muted">${stopped}</div>` : ""}
+    ${oddsetLine(r.oddset)}
     ${open.length ? `<details${box.querySelector("details")?.open ? " open" : ""}><summary>Open coupons (${open.length})</summary>${rows}</details>` : ""}`;
   const act = async path => { try { await api(path, { method: "POST" }); } catch (e) { tipsAlertsNote = e.message; } loadTipsWatch(); };
   if ($("watch-pause")) $("watch-pause").onclick = () => act("/api/watch/pause");
   if ($("watch-resume")) $("watch-resume").onclick = () => act("/api/watch/resume");
   box.querySelectorAll("[data-open]").forEach(b => b.onclick = () => tipsOpenCoupon(b.dataset.open));
+  $("watch-oddset").onchange = async e => {
+    try { await api("/api/watch/oddset/switch", { method: "POST", body: JSON.stringify({ off: !e.target.checked }) }); }
+    catch (err) { tipsAlertsNote = err.message; }
+    loadTipsWatch();
+  };
+}
+function oddsetLine(o) {
+  const found = o.wanted_today ? ` · pages found for ${o.tied_today} of ${o.wanted_today} big-league matches today` : "";
+  const untied = o.untied ? ` · ${o.untied} not tied to the board` : "";
+  return `<div class="watchline"><label class="check"><input type="checkbox" id="watch-oddset"${o.off ? "" : " checked"}> Read Oddset</label>
+    <span class="muted">${o.off ? "off" : o.last ? `last read ${esc(watchHM(o.last))}${found}${untied}` : "not read yet"}</span></div>`;
 }
 async function tipsOpenCoupon(id) {
   let r;
