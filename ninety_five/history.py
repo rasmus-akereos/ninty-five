@@ -592,11 +592,14 @@ class HistoryStore:
         with self._conn() as c:
             return {r["match_key"]: dict(r) for r in c.execute("SELECT * FROM oddset_events")}
 
-    def mark_oddset_read(self, match_key: str, slot: str, day: str, at: str) -> None:
+    def mark_oddset_read(self, match_key: str, slot: str, day: str, at: str, stored: bool = True) -> None:
+        """A read of a match's slot is done; `stored`: its prices were stored,
+        so the match card may say when it was read."""
         with self._conn() as c:
             c.execute("INSERT OR REPLACE INTO oddset_reads (match_key, slot, day, read_at) VALUES (?, ?, ?, ?)",
                       (match_key, slot, day, at))
-            c.execute("UPDATE oddset_events SET read_at = ? WHERE match_key = ?", (at, match_key))
+            if stored:
+                c.execute("UPDATE oddset_events SET read_at = ? WHERE match_key = ?", (at, match_key))
 
     def oddset_slots_done(self, day: str) -> set[tuple[str, str]]:
         with self._conn() as c:

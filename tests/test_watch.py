@@ -273,3 +273,16 @@ def test_failed_oddset_loads_report_what_they_were():
     failed = [b for p, b in app.posts if p == "/api/watch/failed"]
     assert [(b["kind"], b.get("competition"), b.get("match_key"), b.get("slot")) for b in failed] == [
         ("competitions", None, None, None), ("league", "England", None, None), ("match", None, "fd:2", "morning")]
+
+
+def test_read_match_waits_for_the_odds_to_draw():
+    class Page:
+        def __init__(self): self.n = 0
+        def title(self): return "Hull - Tottenham | x"
+        def wait_for_timeout(self, ms): self.n += 1
+    class R(watch.Reader):
+        def __init__(self): self.page = Page()
+        def _goto(self, url): return self.page
+        def _text(self, page): return "Kampvinder\n1\n4,00" if page.n >= 2 else "Fodbold"
+    r = R().read_match("u")
+    assert r["text"].startswith("Kampvinder")

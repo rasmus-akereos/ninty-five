@@ -906,3 +906,18 @@ def test_board_rows_carry_oddset_read_at(client):
     app_mod.history.save_oddset_events([{"match_key": "fd:1", "event_id": "1", "url": "u", "league": "x"}], "t")
     app_mod.history.mark_oddset_read("fd:1", "morning", "2026-12-14", "2026-12-14T08:05:00+00:00")
     assert client.get("/api/fixtures").json()["fixtures"][0]["oddset_read_at"] == "2026-12-14T08:05:00+00:00"
+
+
+def test_watch_oddset_match_pricing_error_still_stores(client, monkeypatch):
+    from tests.test_oddset_watch import _row, local
+    monkeypatch.setattr(app_mod, "_now", lambda: local("2026-12-19 09:30"))
+    app_mod.history.save_board([_row("fd:2", "A", "B", local("2026-12-20 17:30"))], "t")
+    app_mod.history.save_oddset_events([{"match_key": "fd:2", "event_id": "1", "url": "u", "league": "x"}], "t")
+    def broken(req, source=None):
+        raise app_mod.HTTPException(502, "could not load the match data")
+    monkeypatch.setattr(app_mod, "_evaluate", broken)
+    r = client.post("/api/watch/oddset/match", json={"match_key": "fd:2", "slot": "morning", "text": _hull_page(),
+                                                      "title": "A - B | England Premier League Odds"})
+    assert r.status_code == 200 and r.json()["ok"] is True and r.json()["alerts"] == []
+    with app_mod.history._conn() as c:
+        assert c.execute("SELECT COUNT(*) AS n FROM odds_entries WHERE source = 'watcher'").fetchone()["n"] == 15

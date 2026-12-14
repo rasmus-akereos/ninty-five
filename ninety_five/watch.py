@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -32,6 +33,8 @@ PROFILE = "NINETY_FIVE_WATCH_PROFILE"
 ROUND_SECONDS = 60          # how often the app is asked what to read
 APP_DOWN_WAIT = 30          # the app not answering: wait this long, read nothing
 PAGE_TIMEOUT = 60_000       # ms to load a page
+ODDS_WAIT_MS = 10_000      # ms to wait for an Oddset match page to draw its odds
+ODDS_DRAWN = re.compile(r"Kampvinder[\s\S]*?\d+,\d{2}")  # the 1X2 market with a price under it
 LIST_URL = "https://danskespil.dk/tips"
 RESULTS_URL = "https://danskespil.dk/tips/resultater"
 READER_JS = Path(__file__).resolve().parent / "static" / "tips_results_read.js"
@@ -176,9 +179,16 @@ class Reader:
         return page.eval_on_selector_all(selector, "as => as.map(a => ({href: a.getAttribute('href'), text: a.innerText}))")
 
     def read_match(self, url: str) -> dict:
-        """An Oddset match page, as the bookmark import reads it."""
+        """An Oddset match page, as the bookmark import reads it. The odds are
+        drawn after the page has loaded: wait for them, up to ODDS_WAIT_MS."""
         page = self._goto(url)
-        return {"text": self._text(page), "title": page.title()}
+        text = self._text(page)
+        for _ in range(ODDS_WAIT_MS // 500):
+            if ODDS_DRAWN.search(text):
+                break
+            page.wait_for_timeout(500)
+            text = self._text(page)
+        return {"text": text, "title": page.title()}
 
 
 class App:

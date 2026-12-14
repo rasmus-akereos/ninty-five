@@ -235,3 +235,43 @@ def test_tally_without_a_later_fetch_is_unchecked(h):
     oddset_watch.judge(h, m, [_sel()], local("2026-12-19 09:30"))
     t = oddset_watch.tally(h, "2026-12-01T00:00:00+00:00")
     assert (t["alerts"], t["checked"], t["still_value"]) == (1, 0, 0) and t["rows"][0]["still_value"] is None
+
+
+# ------------------------------------------------------------ review fixes
+def test_no_match_item_in_the_last_quarter_hour(h):
+    now = local("2026-12-20 07:30")
+    _tied(h, now, kickoff="2026-12-20 17:30")
+    assert _match_items(oddset_watch.reading_list(h, local("2026-12-20 17:16"))) == []   # morning not read, too late now
+
+
+def test_a_match_page_read_after_kickoff_stores_and_judges_nothing(h):
+    now = local("2026-12-20 07:30")
+    _tied(h, now, kickoff="2026-12-20 17:30")
+    text = (DATA / "danskespil_oddset_match_hull_tottenham.txt").read_text()
+    title = (DATA / "danskespil_oddset_match_hull_tottenham.title").read_text()
+    priced = []
+    r = oddset_watch.take_match(h, "fd:2", "1h", text, title, local("2026-12-20 17:31"), lambda m, o: priced.append(o) or [])
+    assert r["ok"] is False and r.get("late") is True and priced == []
+    st = tips_watch.state(h)
+    assert st["match_fails"].get("fd:2", 0) == 0 and st["fails"]["match"] == 0
+
+
+def test_a_page_without_odds_yet_is_retried_once_then_counted(h):
+    now = local("2026-12-19 09:30")
+    _tied(h, now)
+    title = (DATA / "danskespil_oddset_match_hull_tottenham.title").read_text()
+    r = oddset_watch.take_match(h, "fd:2", "morning", "Fodbold\nHull Tottenham", title, now, lambda m, o: [])
+    assert r["ok"] is False and r.get("retry") is True
+    assert tips_watch.state(h)["match_fails"].get("fd:2", 0) == 0
+    assert _match_items(oddset_watch.reading_list(h, now + pd.Timedelta(minutes=1)))[0]["slot"] == "morning"
+    oddset_watch.take_match(h, "fd:2", "morning", "Fodbold\nHull Tottenham", title, now + pd.Timedelta(minutes=1), lambda m, o: [])
+    assert tips_watch.state(h)["match_fails"]["fd:2"] == 1
+    assert _match_items(oddset_watch.reading_list(h, now + pd.Timedelta(minutes=2))) == []
+
+
+def test_oddset_read_at_only_when_prices_were_stored(h):
+    now = local("2026-12-19 09:30")
+    _tied(h, now)
+    oddset_watch.read_failed(h, "match", "fd:2", "morning", None, now)
+    assert h.oddset_events()["fd:2"]["read_at"] is None
+    assert ("fd:2", "morning") in h.oddset_slots_done("2026-12-19")

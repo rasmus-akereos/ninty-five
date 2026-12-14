@@ -531,10 +531,8 @@ def _price_for_watcher(match: dict, odds: dict) -> list[dict] | None:
                      odds=odds, match_key=match["key"])
     try:
         return _evaluate(req, source="watcher")["selections"]
-    except HTTPException as exc:
-        if exc.status_code != 404:
-            raise
-        log.warning("the model can't price %s – %s: Oddset prices stored, not judged", match["home"], match["away"])
+    except HTTPException as exc:  # 404: a team the model doesn't know; others: the data couldn't be loaded
+        log.warning("%s – %s can't be priced (%s): Oddset prices stored, not judged", match["home"], match["away"], exc.detail)
         history.record_odds(match["key"], match["dataset"], match["home"], match["away"],
                             [{"market": m, "odds": o} for m, o in odds.items()], _now().isoformat(timespec="milliseconds"),
                             source="watcher")

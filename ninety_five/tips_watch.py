@@ -125,6 +125,7 @@ def state(history) -> dict:
           "coupon_fails": {}, "silent_alerted_for": None,
           # the Oddset reading (oddset_watch.py)
           "oddset_off": False, "oddset_leagues": {}, "oddset_untied": {}, "match_fails": {}, "match_failing": [],
+          "match_retry": [],
           **history.watcher_state()}
     st["fails"] = {**{k: 0 for k in KIND_NAMES}, **st["fails"]}
     return st
