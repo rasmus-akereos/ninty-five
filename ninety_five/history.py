@@ -153,7 +153,22 @@ CREATE TABLE IF NOT EXISTS alerts (  -- alerts decided by the app (alerts.py)
     created_at TEXT NOT NULL,
     delivered_at TEXT,             -- when ntfy took it
     failed INTEGER NOT NULL DEFAULT 0,  -- 1: given up after an hour of trying
-    last_error TEXT                -- why the latest send failed
+    last_error TEXT,               -- why the latest send failed
+    open_id INTEGER                -- the open coupon (tips_open.id) it links to, if any
+);
+CREATE TABLE IF NOT EXISTS tips_open (  -- open Tips coupons read by the watcher (tips_watch.py)
+    id INTEGER PRIMARY KEY,        -- Danske Spil's coupon id (/tips/kupon/<id>/...)
+    url TEXT NOT NULL,
+    game TEXT,
+    name TEXT,
+    pool REAL,                     -- the amount on the card
+    sole_guarantee INTEGER NOT NULL DEFAULT 0,  -- 1: the card says "Garanti til enlig"
+    closed INTEGER NOT NULL DEFAULT 0,          -- 1: the card says "Lukket"
+    closes TEXT,                   -- UTC; NULL when the card's time couldn't be read
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    reading TEXT,                  -- JSON: the coupon page as tips.parse_page read it
+    read_at TEXT
 );
 CREATE TABLE IF NOT EXISTS odds_api_calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -179,6 +194,9 @@ class HistoryStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as c:
             c.executescript(SCHEMA)
+            # Columns added after a table was first made.
+            if "open_id" not in {r["name"] for r in c.execute("PRAGMA table_info(alerts)")}:
+                c.execute("ALTER TABLE alerts ADD COLUMN open_id INTEGER")
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -613,9 +631,10 @@ class HistoryStore:
         """Store an alert; None when one with its key is already stored."""
         with self._conn() as c:
             cur = c.execute(
-                """INSERT OR IGNORE INTO alerts (key, kind, title, body, coupon_id, priority, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (alert["key"], alert["kind"], alert["title"], alert["body"], alert.get("coupon_id"), priority, at))
+                """INSERT OR IGNORE INTO alerts (key, kind, title, body, coupon_id, open_id, priority, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (alert["key"], alert["kind"], alert["title"], alert["body"], alert.get("coupon_id"), alert.get("open_id"),
+                 priority, at))
             return cur.lastrowid if cur.rowcount == 1 else None
 
     def alerts(self, limit: int = 30) -> list[dict]:
@@ -644,6 +663,57 @@ class HistoryStore:
         with self._conn() as c:
             c.execute("INSERT INTO meta (key, value) VALUES ('alert_settings', ?) "
                       "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (json.dumps(s),))
+
+    # ------------------------------------------------------ open coupons
+    @staticmethod
+    def _open_row(r) -> dict:
+        d = dict(r)
+        d["sole_guarantee"], d["closed"] = bool(d["sole_guarantee"]), bool(d["closed"])
+        d["reading"] = json.loads(d["reading"]) if d["reading"] else None
+        return d
+
+    def save_open_cards(self, cards: list[dict], now: str) -> list[int]:
+        """Store the coupons on Danske Spil's list (tips_watch.parse_card);
+        their readings stay. Returns the ids not stored before."""
+        with self._conn() as c:
+            known = {r["id"] for r in c.execute("SELECT id FROM tips_open")}
+            c.executemany(
+                """INSERT INTO tips_open (id, url, game, name, pool, sole_guarantee, closed, closes, first_seen, last_seen)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET url = excluded.url, game = excluded.game, name = excluded.name,
+                     pool = excluded.pool, sole_guarantee = excluded.sole_guarantee, closed = excluded.closed,
+                     closes = COALESCE(excluded.closes, tips_open.closes), last_seen = excluded.last_seen""",
+                [(k["id"], k["url"], k["game"], k["name"], k["pool"], int(k["sole_guarantee"]), int(k["closed"]),
+                  k["closes"], now, now) for k in cards])
+        return [k["id"] for k in cards if k["id"] not in known]
+
+    def save_open_reading(self, open_id: int, reading: dict | None, now: str) -> None:
+        with self._conn() as c:
+            c.execute("UPDATE tips_open SET reading = ?, read_at = ? WHERE id = ?",
+                      (json.dumps(reading) if reading is not None else None, now, open_id))
+
+    def open_coupon(self, open_id: int) -> dict | None:
+        with self._conn() as c:
+            r = c.execute("SELECT * FROM tips_open WHERE id = ?", (open_id,)).fetchone()
+        return self._open_row(r) if r else None
+
+    def open_coupons(self, since: str) -> list[dict]:
+        """Open coupons closing at or after `since`, or at a time not known;
+        soonest first, unknown times last."""
+        with self._conn() as c:
+            rows = c.execute("SELECT * FROM tips_open WHERE closes IS NULL OR closes >= ? "
+                             "ORDER BY closes IS NULL, closes, id", (since,)).fetchall()
+        return [self._open_row(r) for r in rows]
+
+    def watcher_state(self) -> dict:
+        with self._conn() as c:
+            r = c.execute("SELECT value FROM meta WHERE key = 'watcher'").fetchone()
+        return json.loads(r["value"]) if r else {}
+
+    def set_watcher_state(self, state: dict) -> None:
+        with self._conn() as c:
+            c.execute("INSERT INTO meta (key, value) VALUES ('watcher', ?) "
+                      "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (json.dumps(state),))
 
     def log_odds_api(self, at: str, sport: str, cost: int, remaining: int | None) -> None:
         with self._conn() as c:
