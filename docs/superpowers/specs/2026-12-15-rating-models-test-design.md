@@ -71,6 +71,8 @@ in `data/`, at no cost and with nothing live.
 - Test big and lower leagues, report by league (option 2). The user would
   bet a lower league such as England 3 or Spain 2 if the model works
   there.
+- The pass bar is 200 picks, in every league; anything below is flagged
+  "too few picks".
 - Both Elo and the note's form score: Elo as the main model (designer's
   proposal, not objected to).
 - A third model from the user: teams' recent goal averages ("if they on
@@ -209,7 +211,8 @@ Pinnacle's gaps.
 ### Passing
 
 A league × model passes when, over its test seasons, all three hold:
-- at least 400 picks;
+- at least 200 picks (decided by the user 2026-12-15, after the builder
+  check showed the lower tiers have too few priced matches for 400);
 - the average against-the-close value is above 0, with its 95% one-sided
   bootstrap lower bound (resampling picks) also above 0;
 - profit at the soft prices is above 0;
@@ -217,7 +220,9 @@ A league × model passes when, over its test seasons, all three hold:
 
 The report lists every league × model with these figures. Passes come
 first. Leagues with too few picks are marked "too few picks", never
-"fail". The report also states how many passes ~120 tests would give at a
+"fail". With 200 picks a pass is more often luck than with 400, so the
+report gives each pass's bootstrap lower bound and number of picks next to
+it. The report also states how many passes ~120 tests would give at a
 5% false-pass rate (about 6), so one or two passes are read with care.
 
 ## Constraints
