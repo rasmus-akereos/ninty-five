@@ -36,6 +36,7 @@ import pandas as pd
 
 from .fixtures import ENV_FILE
 from .import_odds import find_match
+from .value import drop_wide
 
 BASE_URL = "https://api.the-odds-api.com/v4"
 KEY_NAME = "ODDS_API_KEY"
@@ -156,7 +157,7 @@ def sharp_prices(event: dict) -> dict[str, dict]:
     for book in BOOKS:
         if book not in books:
             continue
-        for market, price in _prices(books[book], home, away).items():
+        for market, price in drop_wide(_prices(books[book], home, away)).items():
             out.setdefault(market, {"odds": price, "book": book})
     return out
 

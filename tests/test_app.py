@@ -927,3 +927,20 @@ def test_watch_maintenance_endpoint(client):
     assert client.post("/api/watch/maintenance", json={"detail": "Oddset og Tips opdateres"}).json()["ok"] is True
     assert client.get("/api/watch/plan").json()["items"] == []
     assert client.get("/api/watch").json()["state"]["maintenance_until"]
+
+
+def test_board_ignores_a_pinnacle_market_too_wide_to_be_fair(client):
+    """Doncaster – Leyton Orient, 13 Nov: over/under 2.5 stored at 1.55 / 1.23
+    (46% margin) made every under look like big value."""
+    app_mod.history.save_board([_row()], "2026-11-03T08:00:00+00:00")
+    app_mod.history.save_sharp("fd:1", "2026-11-03T09:00:00+00:00", {
+        "1": {"odds": 2.42, "book": "pinnacle"}, "X": {"odds": 3.0, "book": "pinnacle"},
+        "2": {"odds": 3.1, "book": "pinnacle"}, "Over 2.5": {"odds": 1.55, "book": "betfair_ex_eu"},
+        "Under 2.5": {"odds": 1.23, "book": "betfair_ex_eu"}})
+    body = {"dataset": "EUROPE", "home": "A", "away": "B", "match_key": "fd:1",
+            "odds": {"1": 2.36, "X": 3.35, "2": 2.85, "Over 2.5": 1.74, "Under 2.5": 1.98}}
+    r = client.post("/api/evaluate", json=body).json()
+    assert "Under 2.5" not in r["sharp"]["odds"]
+    under = {s["market"]: s for s in r["selections"]}["Under 2.5"]
+    # Now priced from goals estimated from the 1X2 alone: a weaker basis, cautioned.
+    assert under["basis"] == "implied" and under["caution"] in ("amber", "red")

@@ -169,3 +169,16 @@ def test_event_list_is_free_and_needs_a_key(monkeypatch):
     monkeypatch.setattr(sharp_odds, "_get", lambda path, params: calls.append((path, params)) or ([{"id": "x"}], {}))
     assert sharp_odds.events("soccer_england_league1") == [{"id": "x"}]
     assert calls == [("sports/soccer_england_league1/events", {"apiKey": "k"})]
+
+
+def test_a_too_wide_market_falls_to_the_next_book():
+    home, away = "Doncaster", "Leyton Orient"
+    wide = {"key": "betfair_ex_eu", "markets": [
+        {"key": "totals", "outcomes": [{"name": "Over", "price": 1.55, "point": 2.5},
+                                       {"name": "Under", "price": 1.23, "point": 2.5}]}]}
+    tight = {"key": "matchbook", "markets": [
+        {"key": "totals", "outcomes": [{"name": "Over", "price": 1.9, "point": 2.5},
+                                       {"name": "Under", "price": 1.98, "point": 2.5}]}]}
+    p = sharp_odds.sharp_prices(_event(home, away, books=[wide, tight]))
+    assert p["Over 2.5"] == {"odds": 1.9, "book": "matchbook"} and p["Under 2.5"]["odds"] == 1.98
+    assert sharp_odds.sharp_prices(_event(home, away, books=[wide])) == {}

@@ -16,6 +16,7 @@ from pathlib import Path
 import pandas as pd
 
 from .store import DB_PATH
+from .value import drop_wide
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS matches (
@@ -542,7 +543,8 @@ class HistoryStore:
                 return None
             rows = c.execute("SELECT market, odds, book FROM sharp_prices WHERE match_key = ? AND fetched_at = ?",
                              (match_key, last)).fetchall()
-        return {"fetched_at": last, "prices": {r["market"]: {"odds": r["odds"], "book": r["book"]} for r in rows}}
+        return {"fetched_at": last,
+                "prices": drop_wide({r["market"]: {"odds": r["odds"], "book": r["book"]} for r in rows})}
 
     def sharp_fetch_before(self, match_key: str | None, before: str) -> dict | None:
         """{"fetched_at", "odds": {market: odds}} of the last sharp fetch
@@ -556,7 +558,7 @@ class HistoryStore:
                 return None
             rows = c.execute("SELECT market, odds FROM sharp_prices WHERE match_key = ? AND fetched_at = ?",
                              (match_key, last)).fetchall()
-        return {"fetched_at": last, "odds": {r["market"]: r["odds"] for r in rows}}
+        return {"fetched_at": last, "odds": drop_wide({r["market"]: r["odds"] for r in rows})}
 
     def sharp_fetch_after(self, match_key: str | None, after: str) -> dict | None:
         """{"fetched_at", "odds": {market: odds}} of the first sharp fetch
@@ -570,7 +572,7 @@ class HistoryStore:
                 return None
             rows = c.execute("SELECT market, odds FROM sharp_prices WHERE match_key = ? AND fetched_at = ?",
                              (match_key, first)).fetchall()
-        return {"fetched_at": first, "odds": {r["market"]: r["odds"] for r in rows}}
+        return {"fetched_at": first, "odds": drop_wide({r["market"]: r["odds"] for r in rows})}
 
     # ------------------------------------------------------ Oddset watcher
     def save_oddset_events(self, rows: list[dict], at: str) -> int:
@@ -655,7 +657,8 @@ class HistoryStore:
             if pick is None:
                 continue
             out.append({"match_key": e["match_key"], "competition": e["competition"], "market": e["market"],
-                        "odds": e["odds"], "entered_at": e["entered_at"], "fetched_at": pick, "sharp": by_time[pick]})
+                        "odds": e["odds"], "entered_at": e["entered_at"], "fetched_at": pick,
+                        "sharp": drop_wide(by_time[pick])})
         return out
 
     # ------------------------------------------------------- Tips coupons

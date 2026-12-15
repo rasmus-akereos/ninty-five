@@ -107,3 +107,15 @@ def test_devig_power_copes_with_a_huge_margin():
     # An empty exchange market (1.01 both sides) once crashed the root search.
     p = devig_power([1.01, 1.01])
     assert p == pytest.approx([0.5, 0.5])
+
+
+def test_drop_wide_removes_markets_too_wide_for_a_sharp_book():
+    from ninety_five.value import drop_wide
+    prices = {"1": 2.42, "X": 3.0, "2": 3.1,                 # 4.4% margin: kept
+              "Over 2.5": 1.55, "Under 2.5": 1.23,           # 46% (Doncaster, 13 Nov): dropped
+              "Over 2.75": 1.95, "Under 2.75": 1.9,          # quarter line, 4%: kept
+              "BTTS Yes": 1.5, "BTTS No": 2.2,               # 12% : dropped
+              "Over 3.5": 2.6}                               # no partner: left alone
+    assert drop_wide(prices) == {"1": 2.42, "X": 3.0, "2": 3.1, "Over 2.75": 1.95, "Under 2.75": 1.9, "Over 3.5": 2.6}
+    assert drop_wide({"1": 2.0, "X": 3.4, "2": 3.4}) == {}                               # 8.8%: dropped
+    assert drop_wide({"1": 2.0, "X": 3.5, "2": 3.6}) == {"1": 2.0, "X": 3.5, "2": 3.6}   # 6.3%: kept

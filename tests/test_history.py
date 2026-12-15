@@ -294,3 +294,16 @@ def test_value_rows(tmp_path):
     assert h.last_value("fd:1", "Over 2.5")["ev"] == 0.04
     assert h.last_value("fd:1", "Under 2.5") is None
     assert len(h.values("2026-12-01T00:00:00+00:00")) == 1
+
+
+def test_stored_too_wide_markets_are_left_out(tmp_path):
+    h = HistoryStore(tmp_path / "h.sqlite")
+    wide = {"1": {"odds": 2.42, "book": "pinnacle"}, "X": {"odds": 3.0, "book": "pinnacle"},
+            "2": {"odds": 3.1, "book": "pinnacle"}, "Over 2.5": {"odds": 1.55, "book": "betfair_ex_eu"},
+            "Under 2.5": {"odds": 1.23, "book": "betfair_ex_eu"}}
+    h.save_sharp("m", "2026-11-13T08:00:00+00:00", wide)
+    h.save_sharp("m", "2026-11-13T12:00:00+00:00", wide)
+    assert set(h.sharp_for("m")["prices"]) == {"1", "X", "2"}
+    assert set(h.sharp_fetch_before("m", "2026-11-13T12:00:00+00:00")["odds"]) == {"1", "X", "2"}
+    assert set(h.sharp_fetch_after("m", "2026-11-13T08:00:00+00:00")["odds"]) == {"1", "X", "2"}
+    assert set(h.sharp_before("m", "2026-11-14T00:00:00+00:00")) == {"1", "X", "2"}

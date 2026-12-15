@@ -101,6 +101,30 @@ def overround(odds: list[float]) -> float:
     return float(sum(1 / o for o in odds) - 1)
 
 
+# A sharp book's market wider than this is a stale or thin quote (an
+# exchange's best prices far apart), not a fair price: treated as missing.
+MAX_SHARP_MARGIN = 0.08
+
+
+def _groups(markets) -> list[tuple[str, ...]]:
+    out = [("1", "X", "2"), ("BTTS Yes", "BTTS No")]
+    for m in markets:
+        if m.startswith("Over "):
+            out.append((m, "Under " + m[5:]))
+    return out
+
+
+def drop_wide(prices: dict, cap: float = MAX_SHARP_MARGIN) -> dict:
+    """`prices` without its complete markets whose margin is above `cap`.
+    Values are odds, or {"odds": ...} dicts as stored."""
+    odds = {m: (v["odds"] if isinstance(v, dict) else v) for m, v in prices.items()}
+    wide = set()
+    for group in _groups(odds):
+        if all(g in odds for g in group) and overround([odds[g] for g in group]) > cap:
+            wide.update(group)
+    return {m: v for m, v in prices.items() if m not in wide}
+
+
 def devig_power(odds: list[float]) -> list[float]:
     q = np.array([1 / o for o in odds])
     if q.sum() <= 1:  # no margin (or a mistyped price): just normalise
