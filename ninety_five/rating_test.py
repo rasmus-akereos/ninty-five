@@ -196,9 +196,17 @@ def picks(pred: pd.DataFrame, cut: float = 1.0) -> pd.DataFrame:
     pin = pred[["ph", "pd_", "pa"]].to_numpy(dtype=float)
     usable = ~(np.isnan(p).any(axis=1) | np.isnan(soft).any(axis=1) | np.isnan(pin).any(axis=1))
     chosen = [(i, o) for i in np.flatnonzero(usable) if (o := pick(p[i], soft[i])) is not None]
-    if not chosen:
+    return value_picks(pred, np.array([i for i, _ in chosen], dtype=int),
+                       np.array([o for _, o in chosen], dtype=int), cut)
+
+
+def value_picks(pred: pd.DataFrame, rows: np.ndarray, outs: np.ndarray, cut: float = 1.0) -> pd.DataFrame:
+    """The picks at positions `rows` (outcome `outs`: 0 home, 1 draw, 2 away)
+    at the soft price × cut, valued against Pinnacle's closing fair price."""
+    if len(rows) == 0:
         return pd.DataFrame(columns=[*pred.columns, "outcome", "odds", "fair_close", "value_close", "won", "profit"])
-    rows, outs = np.array([i for i, _ in chosen]), np.array([o for _, o in chosen])
+    soft = pred[["sh", "sd", "sa"]].to_numpy(dtype=float) * cut
+    pin = pred[["ph", "pd_", "pa"]].to_numpy(dtype=float)
     fair = _fair(pin[rows])[np.arange(len(rows)), outs]
     odds = soft[rows, outs]
     result = rm.outcome_of(pred.iloc[rows])

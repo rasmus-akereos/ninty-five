@@ -160,6 +160,9 @@ def main() -> None:
     t = sub.add_parser("rating-test", help="walk-forward test of the rating models against Pinnacle's closing prices")
     t.add_argument("--data", type=Path, default=Path("data"))
     t.add_argument("--out", type=Path, default=Path("data/reports"))
+    u = sub.add_parser("rules-test", help="test simple match-picking rules against Pinnacle's closing prices")
+    u.add_argument("--data", type=Path, default=Path("data"))
+    u.add_argument("--out", type=Path, default=Path("data/reports"))
     sub.add_parser("watch", help="read Danske Spil's Tips pages by itself and hand them to the running app (docs/watcher.md)")
     args = p.parse_args()
 
@@ -186,6 +189,14 @@ def main() -> None:
         from . import rating_test
 
         path = rating_test.run(args.data, args.out)
+        print(f"Report: {path}")
+        for line in path.read_text().splitlines():
+            if "| pass |" in line:
+                print(line)
+    elif args.cmd == "rules-test":
+        from . import rules_test
+
+        path = rules_test.run(args.data, args.out)
         print(f"Report: {path}")
         for line in path.read_text().splitlines():
             if "| pass |" in line:
