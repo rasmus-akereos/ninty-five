@@ -544,7 +544,7 @@ def watch_oddset_match(req: WatchMatchIn) -> dict:
     if req.match_key not in history.oddset_events():
         raise HTTPException(404, "No Oddset page known for this match")
     r = _watch("match", oddset_watch.take_match, history, req.match_key, req.slot, req.text, req.title, _now(),
-               _price_for_watcher)
+               _price_for_watcher, lambda m, t: sharp_odds.confirm(history, m, t))
     return {k: v for k, v in r.items() if k != "selections"}
 
 

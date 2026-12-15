@@ -275,3 +275,66 @@ def test_oddset_read_at_only_when_prices_were_stored(h):
     oddset_watch.read_failed(h, "match", "fd:2", "morning", None, now)
     assert h.oddset_events()["fd:2"]["read_at"] is None
     assert ("fd:2", "morning") in h.oddset_slots_done("2026-12-19")
+
+
+# ------------------------------------------------------------ confirming on a fresh Pinnacle price
+def _page():
+    return ((DATA / "danskespil_oddset_match_hull_tottenham.txt").read_text(),
+            (DATA / "danskespil_oddset_match_hull_tottenham.title").read_text())
+
+
+def test_morning_read_never_alerts_or_fetches(h):
+    now = local("2026-12-20 09:00")
+    _tied(h, now)
+    calls = []
+    r = oddset_watch.take_match(h, "fd:2", "morning", *_page(), now, lambda m, o: [_sel()],
+                                lambda m, t: calls.append(1) or "fetched")
+    assert r["ok"] and r["alerts"] == [] and calls == []
+
+
+def test_three_hour_read_alerts_on_a_fresh_price_after_repricing(h):
+    now = local("2026-12-20 14:30")
+    _tied(h, now)
+    priced = []
+
+    def price(m, o):
+        priced.append(1)
+        return [_sel(ev=0.05)]
+    r = oddset_watch.take_match(h, "fd:2", "3h", *_page(), now, price, lambda m, t: "fetched")
+    assert r["alerts"] == ["value:fd:2:1"] and len(priced) == 2
+
+
+def test_fresh_stored_price_alerts_without_repricing(h):
+    now = local("2026-12-20 14:30")
+    _tied(h, now)
+    priced = []
+    r = oddset_watch.take_match(h, "fd:2", "3h", *_page(), now, lambda m, o: priced.append(1) or [_sel()],
+                                lambda m, t: "fresh")
+    assert r["alerts"] == ["value:fd:2:1"] and len(priced) == 1
+
+
+@pytest.mark.parametrize("outcome", ["no_credits", "failed"])
+def test_no_fresh_price_no_alert_and_counted(h, outcome):
+    now = local("2026-12-20 14:30")
+    _tied(h, now)
+    r = oddset_watch.take_match(h, "fd:2", "3h", *_page(), now, lambda m, o: [_sel()], lambda m, t: outcome)
+    assert r["alerts"] == [] and h.values("2026-12-01") == []
+    assert oddset_watch.view(h, now)["unconfirmed_today"] == 1
+    assert oddset_watch.view(h, now + pd.Timedelta(days=1))["unconfirmed_today"] == 0
+
+
+def test_no_refresh_given_means_no_alert(h):
+    now = local("2026-12-20 16:30")
+    _tied(h, now)
+    r = oddset_watch.take_match(h, "fd:2", "1h", *_page(), now, lambda m, o: [_sel()])
+    assert r["alerts"] == []
+
+
+def test_no_candidate_no_fetch(h):
+    now = local("2026-12-20 16:30")
+    _tied(h, now)
+    calls = []
+    for sels in (None, [_sel(rec=False)], [_sel(basis="model")]):
+        oddset_watch.take_match(h, "fd:2", "1h", *_page(), now, lambda m, o: sels,
+                                lambda m, t: calls.append(1) or "fetched")
+    assert calls == []

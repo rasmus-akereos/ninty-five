@@ -293,6 +293,12 @@ def test_value_alert_text():
     assert a["kind"] == "value" and a["match_key"] == "fd:2" and a["key"] == "value:fd:2:Over 2.5"
 
 
+def test_value_alert_says_how_old_the_pinnacle_price_is():
+    a = alerts.value_alert(ARS, {"market": "X", "odds": 3.5, "ev": 0.04, "basis": "sharp"},
+                           "2026-12-19T06:10:00+00:00", "k", now=UTC("2026-12-19 06:18"))
+    assert a["body"] == "Arsenal – Chelsea: draw at 3.50, about +4% (Pinnacle 07:10, 8 min old). Starts 17:30."
+
+
 @pytest.mark.parametrize("market,label", [("1", "Arsenal to win"), ("X", "draw"), ("2", "Chelsea to win"),
                                           ("Under 3.5", "under 3.5 goals"), ("BTTS Yes", "both teams to score"),
                                           ("BTTS No", "not both teams to score"), ("Spread -1.5", "Spread -1.5")])

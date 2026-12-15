@@ -189,12 +189,14 @@ def _market_label(market: str, match: dict) -> str:
     return market
 
 
-def value_alert(match: dict, sel: dict, sharp_at: str, key: str) -> dict:
+def value_alert(match: dict, sel: dict, sharp_at: str, key: str, now: pd.Timestamp | None = None) -> dict:
     """An Oddset price above the stored Pinnacle price (oddset_watch.judge): a
-    hint, so the user opens the match and checks the odds still stand."""
+    hint, so the user opens the match and checks the odds still stand. With
+    `now`, it says how old Pinnacle's price is."""
     teams = f"{match['home']} – {match['away']}"
+    age = "" if now is None else f", {max(int((now - pd.Timestamp(sharp_at)).total_seconds() // 60), 0)} min old"
     body = (f"{teams}: {_market_label(sel['market'], match)} at {sel['odds']:.2f}, about +{round(sel['ev'] * 100)}% "
-            f"(Pinnacle {_hm(sharp_at)}). Starts {_hm(match['kickoff'])}.")
+            f"(Pinnacle {_hm(sharp_at)}{age}). Starts {_hm(match['kickoff'])}.")
     if sel.get("basis") == "implied":
         body += " Goals line priced from Pinnacle's goal expectation."
     return {"key": key, "kind": "value", "title": f"Value: {teams}", "body": body, "coupon_id": None,

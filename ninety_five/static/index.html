@@ -2106,8 +2106,9 @@ async function loadTipsWatch() {
 function oddsetLine(o) {
   const found = o.wanted_today ? ` · pages found for ${o.tied_today} of ${o.wanted_today} big-league matches today` : "";
   const untied = o.untied ? ` · ${o.untied} not tied to the board` : "";
+  const unconfirmed = o.unconfirmed_today ? ` · ${o.unconfirmed_today} value price${o.unconfirmed_today === 1 ? "" : "s"} not rechecked today (no fresh Pinnacle price)` : "";
   return `<div class="watchline"><label class="check"><input type="checkbox" id="watch-oddset"${o.off ? "" : " checked"}> Read Oddset</label>
-    <span class="muted">${o.off ? "off" : o.last ? `last read ${esc(watchHM(o.last))}${found}${untied}` : "not read yet"}</span></div>`;
+    <span class="muted">${o.off ? "off" : o.last ? `last read ${esc(watchHM(o.last))}${found}${untied}${unconfirmed}` : "not read yet"}</span></div>`;
 }
 async function tipsOpenCoupon(id) {
   let r;

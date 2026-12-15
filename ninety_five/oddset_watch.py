@@ -1,6 +1,9 @@
 """The watcher's Oddset reading, app side: which big-league match pages to
 read and when, tying them to board matches, and judging the prices read
-against the stored Pinnacle prices (docs/superpowers/specs/2026-12-14-oddset-watcher-design.md).
+against Pinnacle's (docs/superpowers/specs/2026-12-14-oddset-watcher-design.md).
+Only the 3 h and 1 h reads can alert, and only on a Pinnacle price under an
+hour old, fetched for the league when needed
+(docs/superpowers/specs/2026-12-15-oddset-fresh-pinnacle-design.md).
 
 The watcher process (watch.py) only reads the pages this module asks for;
 the state lives with the Tips reading's (tips_watch.state), under its lock."""
@@ -201,9 +204,14 @@ def take_league(history, competition: str, links: list[dict], now: pd.Timestamp)
 
 
 @tips_watch._locked
-def take_match(history, match_key: str, slot: str, text: str, title: str, now: pd.Timestamp, price) -> dict:
+def take_match(history, match_key: str, slot: str, text: str, title: str, now: pd.Timestamp, price,
+               refresh=None) -> dict:
     """A match page. `price(match, odds)` evaluates and stores the prices (the
-    app's own evaluation); a page naming other teams stores nothing. A page
+    app's own evaluation); a page naming other teams stores nothing. A 3 h or
+    1 h read with a price that would alert first asks `refresh(match, now)`
+    (sharp_odds.confirm) for a fresh Pinnacle price: on "fetched" the page is
+    priced again, on "fresh" or "fetched" it is judged, otherwise it is
+    counted as not rechecked and nothing alerts. A morning read never alerts. A page
     read after kick-off shows live odds: nothing is stored or judged. A page
     of the right match with no odds drawn yet is asked for once more."""
     day, at = _day(now), tips_watch._iso(now)
@@ -227,10 +235,25 @@ def take_match(history, match_key: str, slot: str, text: str, title: str, now: p
     if ok:
         match = {**match, "neutral": bool(match.get("neutral"))}
         selections = price(match, parsed["odds"])
-        raised = judge(history, match, selections, now)
+        if slot in CONFIRM_SLOTS and _picks(selections):
+            got = refresh(match, now) if refresh else "failed"
+            if got == "fetched":
+                selections = price(match, parsed["odds"])
+            if got in ("fresh", "fetched"):
+                raised = judge(history, match, selections, now)
+            else:
+                _unconfirmed(history, now)
     _match_done(history, match_key, ok, now)
     return {"ok": ok, "markets": len(parsed["odds"]) if ok else 0, "selections": selections,
             "alerts": [a["key"] for a in raised]}
+
+
+def _unconfirmed(history, now: pd.Timestamp) -> None:
+    """One more would-be alert today without a fresh Pinnacle price."""
+    st = tips_watch.state(history)
+    day = _day(now)
+    st["oddset_unconfirmed"] = {day: st["oddset_unconfirmed"].get(day, 0) + 1}
+    history.set_watcher_state(st)
 
 
 def _match_done(history, match_key: str, ok: bool, now: pd.Timestamp) -> None:
@@ -277,20 +300,28 @@ def view(history, now: pd.Timestamp) -> dict:
     lasts = [st["last"].get(k) for k in KINDS if st["last"].get(k)]
     return {"off": st["oddset_off"], "last": max(lasts) if lasts else None,
             "tied_today": sum(m["key"] in events for m in today), "wanted_today": len(today),
-            "untied": sum(st["oddset_untied"].values())}
+            "untied": sum(st["oddset_untied"].values()),
+            "unconfirmed_today": st["oddset_unconfirmed"].get(_day(now), 0)}
 
 
 # ------------------------------------------------------------ value
 VALUE_BASES = ("sharp", "implied")   # judged against Pinnacle; the model's own view never alerts
 MIN_EDGE = 0.03                      # value.Settings.min_edge: the board's bet rule
 RAISE_STEP = 0.03                    # a market alerts again only when its value grew this much
+CONFIRM_SLOTS = ("3h", "1h")         # the reads that may alert, on a fresh Pinnacle price
+
+
+def _picks(selections: list[dict] | None) -> list[dict]:
+    """The selections worth a Value alert: recommended, judged against Pinnacle."""
+    return [s for s in selections or [] if s.get("recommended") and s.get("basis") in VALUE_BASES]
 
 
 def judge(history, match: dict, selections: list[dict] | None, now: pd.Timestamp) -> list[dict]:
-    """The evaluated prices of a match page against the stored Pinnacle price:
-    a Value alert for each market worth betting, once, and again only when it
-    is worth at least RAISE_STEP more. No Odds API call is ever made."""
-    picks = [s for s in selections or [] if s.get("recommended") and s.get("basis") in VALUE_BASES]
+    """The evaluated prices of a match page against the stored Pinnacle price
+    (take_match has made sure it is fresh): a Value alert for each market worth
+    betting, once, and again only when it is worth at least RAISE_STEP more.
+    No Odds API call is made here."""
+    picks = _picks(selections)
     if not picks:
         return []
     sharp = history.sharp_for(match["key"]) or {}
@@ -302,7 +333,7 @@ def judge(history, match: dict, selections: list[dict] | None, now: pd.Timestamp
         base = f"value:{match['key']}:{s['market']}"
         n = 1 if last is None else int(last["alert_key"][len(base) + 1:] or 1) + 1  # value:<key>:<market>[:<n>]
         key = base if n == 1 else f"{base}:{n}"
-        alert = alerts.value_alert(match, s, sharp.get("fetched_at") or tips_watch._iso(now), key)
+        alert = alerts.value_alert(match, s, sharp.get("fetched_at") or tips_watch._iso(now), key, now)
         history.add_value({"match_key": match["key"], "market": s["market"], "odds": s["odds"], "ev": s["ev"],
                            "basis": s["basis"], "p": s["p_sharp"], "sharp_at": sharp.get("fetched_at"),
                            "alerted_at": tips_watch._iso(now), "alert_key": key})
