@@ -411,3 +411,24 @@ def test_state_changes_from_two_threads_are_not_lost(h, monkeypatch):
     beat.join(2)
     resumer.join(2)
     assert tips_watch.state(h)["paused"] is False
+
+
+# ------------------------------------------------------------ maintenance
+def test_maintenance_stops_reading_for_half_an_hour_without_counting(h):
+    from ninety_five import oddset_watch
+    now = pd.Timestamp("2026-12-15 08:30", tz="UTC")  # 09:30 in Copenhagen: the list is due
+    assert tips_watch.reading_list(h, now)["items"]
+    tips_watch.maintenance(h, "Oddset og Tips opdateres", now)
+    st = tips_watch.state(h)
+    assert st["maintenance_until"] == "2026-12-15T09:00:00+00:00" and not st["paused"] and st["fails"]["coupon"] == 0
+    assert tips_watch.reading_list(h, now + pd.Timedelta(minutes=29))["items"] == []
+    assert oddset_watch.reading_list(h, now + pd.Timedelta(minutes=29)) == []
+    assert tips_watch.reading_list(h, now + pd.Timedelta(minutes=30))["items"]
+    assert h.alerts() == []
+
+
+def test_resume_clears_maintenance(h):
+    now = pd.Timestamp("2026-12-15 05:30", tz="UTC")
+    tips_watch.maintenance(h, "x", now)
+    tips_watch.resume(h)
+    assert tips_watch.state(h)["maintenance_until"] is None

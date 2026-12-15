@@ -52,6 +52,10 @@ on 2026-12-14: every page answered normally, with no bot check.
   changed the page): that kind is paused, the others go on. Resume after
   the reader is fixed.
 - **Pause** on the Tips tab stops reading for as long as you like.
+- **Danske Spil's maintenance notice** ("Oddset og Tips opdateres"): nothing
+  is read for 30 minutes, then reading starts again by itself; the Watcher
+  line says until when. It is not a block or a failure: nothing is counted,
+  paused or alerted, and no Resume is needed.
 
 ## Oddset: big-league prices
 

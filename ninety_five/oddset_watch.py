@@ -134,7 +134,7 @@ def _slot(history, m: dict, now: pd.Timestamp, done: set) -> str | None:
 def reading_list(history, now: pd.Timestamp) -> list[dict]:
     """The Oddset pages the watcher should read now (after the Tips pages)."""
     st = tips_watch.state(history)
-    if st["paused"] or st["oddset_off"]:
+    if st["paused"] or st["oddset_off"] or tips_watch.under_maintenance(st, now):
         return []
     upcoming = _upcoming(history, now)
     wanted = sorted({m["competition"] for m in upcoming}, key=list(WANTED).index)

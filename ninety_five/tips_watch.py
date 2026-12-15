@@ -98,6 +98,7 @@ SILENT_AFTER = pd.Timedelta(minutes=20)
 LOAD_FAIL_LIMIT = 3                       # pages that don't load this many times in a row: all reading stops
 RESULTS_LIMIT = 60                        # results panels opened per read (newest first): enough to settle recent coupons
 DROP_AFTER = pd.Timedelta(hours=24)       # a coupon with no known time, off the list this long, is no longer read
+MAINTENANCE_WAIT = pd.Timedelta(minutes=30)  # Danske Spil's maintenance notice: nothing is read for this long
 
 # The watcher's state is one JSON value, changed by request handlers and by
 # the alerts timer: every read-modify-write holds this lock, so a Pause or a
@@ -125,7 +126,7 @@ def state(history) -> dict:
           "coupon_fails": {}, "silent_alerted_for": None,
           # the Oddset reading (oddset_watch.py)
           "oddset_off": False, "oddset_leagues": {}, "oddset_untied": {}, "match_fails": {}, "match_failing": [],
-          "match_retry": [],
+          "match_retry": [], "maintenance_until": None,
           **history.watcher_state()}
     st["fails"] = {**{k: 0 for k in KIND_NAMES}, **st["fails"]}
     return st
@@ -189,6 +190,8 @@ def reading_list(history, now: pd.Timestamp) -> dict:
     st = state(history)
     if st["paused"]:
         return {"paused": True, "pause_seconds": PAUSE_SECONDS, "items": []}
+    if under_maintenance(st, now):
+        return {"paused": False, "pause_seconds": PAUSE_SECONDS, "items": []}
     items = []
     if "list" not in st["kind_paused"] and _in_list_hours(now) and _older(st["last"].get("list"), now, PACES["list_every"]):
         items.append({"kind": "list", "url": LIST_URL})
@@ -366,7 +369,22 @@ def pause(history, reason: str) -> None:
 def resume(history) -> None:
     st = state(history)
     st.update(paused=False, reason=None, kind_paused={}, fails={}, coupon_fails={}, failing=[], load_fails=0,
-              match_fails={}, match_failing=[])
+              match_fails={}, match_failing=[], maintenance_until=None)
+    history.set_watcher_state(st)
+
+
+def under_maintenance(st: dict, now: pd.Timestamp) -> bool:
+    return bool(st.get("maintenance_until")) and now < pd.Timestamp(st["maintenance_until"])
+
+
+@_locked
+def maintenance(history, detail: str, now: pd.Timestamp) -> None:
+    """Danske Spil shows its maintenance notice: nothing is read for
+    MAINTENANCE_WAIT, then reading starts again by itself. Not a block and
+    not a failure: nothing is counted, nothing is paused, no alert."""
+    log.warning("Danske Spil under maintenance (%s): reading again after %s", detail, MAINTENANCE_WAIT)
+    st = state(history)
+    st["maintenance_until"] = _iso(now + MAINTENANCE_WAIT)
     history.set_watcher_state(st)
 
 

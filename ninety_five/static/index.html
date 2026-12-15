@@ -2078,7 +2078,9 @@ async function loadTipsWatch() {
   try { r = await api("/api/watch"); } catch (e) { box.innerHTML = `<div class="note">${esc(`Watcher: ${e.message}`)}</div>`; return; }
   const st = r.state, hb = st.heartbeat;
   const silent = hb && Date.now() - new Date(hb).getTime() > 20 * 60 * 1000;
+  const upkeep = st.maintenance_until && new Date(st.maintenance_until) > new Date();
   const status = st.paused ? `paused: ${esc(st.reason || "")}` : !hb ? "not seen yet (is ninety-five-watch running?)"
+    : upkeep ? `Danske Spil under maintenance: reading again at ${esc(watchHM(st.maintenance_until))}`
     : silent ? `<span class="neg">silent since ${esc(watchHM(hb))}</span>` : "running";
   const last = Object.entries(WATCH_KINDS).filter(([k]) => st.last[k]).map(([k, label]) => `${label} ${esc(watchHM(st.last[k]))}`).join(" · ");
   const stopped = Object.keys(st.kind_paused || {}).map(k => `${WATCH_KINDS[k] || k} paused: ${esc(st.kind_paused[k])}`).join(" · ");

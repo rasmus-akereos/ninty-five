@@ -921,3 +921,9 @@ def test_watch_oddset_match_pricing_error_still_stores(client, monkeypatch):
     assert r.status_code == 200 and r.json()["ok"] is True and r.json()["alerts"] == []
     with app_mod.history._conn() as c:
         assert c.execute("SELECT COUNT(*) AS n FROM odds_entries WHERE source = 'watcher'").fetchone()["n"] == 15
+
+
+def test_watch_maintenance_endpoint(client):
+    assert client.post("/api/watch/maintenance", json={"detail": "Oddset og Tips opdateres"}).json()["ok"] is True
+    assert client.get("/api/watch/plan").json()["items"] == []
+    assert client.get("/api/watch").json()["state"]["maintenance_until"]

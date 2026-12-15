@@ -301,3 +301,22 @@ def test_read_links_waits_for_the_links_to_draw():
     r = R()
     assert r.read_links("u", "a[href*='/oddset/sports/event/']") == []
     assert r.page.waited == ("a[href*='/oddset/sports/event/']", "attached", watch.ODDS_WAIT_MS)
+
+
+# ------------------------------------------------------------------ maintenance
+NOTICE = ("Oddset og Tips opdateres\nVi opdaterer vores systemer hos Oddset og Tips og forventer at være tilbage kl. 05:00.\n"
+          "I mellemtiden henviser vi til Dantoto.dk")
+
+
+def test_the_maintenance_notice_is_told():
+    assert watch.maintenance("Kampe\n1\nx\n2\n" + NOTICE) == "Oddset og Tips opdateres: forventer at være tilbage kl. 05:00"
+    assert watch.maintenance("Kampe\nManchester City\nBradford City FC") is None
+    assert watch.blocked(200, "https://danskespil.dk/tips/kupon/1/x/y", NOTICE) is None  # not a block
+
+
+def test_maintenance_ends_the_round_without_counting_a_failure():
+    app, reader = FakeApp(PLAN), FakeReader(fail={"coupon": watch.Maintenance("Oddset og Tips opdateres")})
+    watch.run_round(app, reader, sleep=lambda s: None)
+    assert [p for p, _ in app.posts] == ["/api/watch/list", "/api/watch/maintenance", "/api/watch/heartbeat"]
+    assert app.posts[1][1] == {"detail": "Oddset og Tips opdateres"}
+    assert reader.read == ["list", "coupon"]

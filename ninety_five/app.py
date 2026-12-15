@@ -561,6 +561,17 @@ def watch_oddset_switch(req: WatchSwitchIn) -> dict:
     return _watch_view()
 
 
+class WatchMaintenanceIn(BaseModel):
+    detail: str = Field("", max_length=300)
+
+
+@app.post("/api/watch/maintenance")
+def watch_maintenance(req: WatchMaintenanceIn) -> dict:
+    """Danske Spil shows its maintenance notice: reading waits a while."""
+    tips_watch.maintenance(history, req.detail, _now())
+    return {"ok": True}
+
+
 @app.post("/api/watch/heartbeat")
 def watch_heartbeat() -> dict:
     tips_watch.heartbeat(history, _now())

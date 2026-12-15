@@ -49,6 +49,29 @@ class Blocked(Exception):
         self.cause = cause
 
 
+class Maintenance(Exception):
+    """Danske Spil shows its maintenance notice: nothing can be read for now."""
+
+
+_MAINTENANCE = "Oddset og Tips opdateres"
+_BACK = re.compile(r"forventer at være tilbage(?: kl\. ?\d{1,2}[:.]\d{2})?")
+
+
+def maintenance(text: str) -> str | None:
+    """The maintenance notice on a loaded page, with when it says the site is
+    back, or None."""
+    if _MAINTENANCE.lower() not in (text or "").lower():
+        return None
+    back = _BACK.search(text)
+    return _MAINTENANCE + (f": {back.group(0)}" if back else "")
+
+
+def _no_notice(text: str) -> None:
+    notice = maintenance(text)
+    if notice:
+        raise Maintenance(notice)
+
+
 class AppDown(Exception):
     """The app didn't answer. `trouble` is a block still to hand in."""
 
@@ -140,12 +163,16 @@ class Reader:
         page = self._page()
         resp = page.goto(url, wait_until="networkidle", timeout=PAGE_TIMEOUT)
         body = page.query_selector("body")
-        cause = blocked(resp.status if resp else None, page.url, body.inner_text() if body else "")
+        text = body.inner_text() if body else ""
+        cause = blocked(resp.status if resp else None, page.url, text)
         if cause:
             raise Blocked(cause)
+        _no_notice(text)  # the notice can cover the cookie dialog...
         if not self._consent(page):
             raise Blocked("the cookie dialog won't close")
         page.wait_for_timeout(1500)
+        body = page.query_selector("body")
+        _no_notice(body.inner_text() if body else "")  # ...or be drawn after it
         return page
 
     @staticmethod
@@ -262,6 +289,10 @@ def run_round(app, reader, sleep=time.sleep) -> None:
             sleep(plan.get("pause_seconds") or 5)
         try:
             path, body = _read(reader, item)
+        except Maintenance as m:  # not a block and not a failure: the app waits and asks again later
+            log.warning("Danske Spil is under maintenance (%s): reading again in a while", m)
+            app.post("/api/watch/maintenance", {"detail": str(m)})
+            break
         except Blocked as b:
             trouble = {"cause": "blocked", "detail": b.cause}
             log.warning("Danske Spil blocked the watcher (%s): reading stops until resumed in the app", b.cause)
