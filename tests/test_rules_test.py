@@ -105,3 +105,64 @@ def test_command_runs_the_rules(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert seen == {"data": Path("data"), "out": tmp_path}
     assert "| fav_130 | all | pass |" in out and "home_dog" not in out
+
+
+# ------------------------------------------------------------ part 2
+
+def test_asian_handicap_settles_quarter_lines_and_pushes():
+    d = np.array([1, 1, 0, 2, 1])
+    line = np.array([-1.0, -0.75, -0.25, -1.5, -0.25])
+    p = rt.ah_profit(d, line, np.full(5, 2.0))
+    # win by 1 at −1: push; at −0.75: half push, half win; draw at −0.25: half push, half loss;
+    # win by 2 at −1.5: win; win by 1 at −0.25: win
+    assert list(p) == pytest.approx([0.0, 0.5, -0.5, 1.0, 1.0])
+
+
+def _priced(**cols):
+    n = len(next(iter(cols.values())))
+    base = frame([("2024-08-01", "E0", "2024-25", f"H{i}", f"A{i}", 1, 0) for i in range(n)])
+    for k, v in cols.items():
+        base[k] = v
+    return base
+
+
+def test_price_rule_takes_the_largest_edge_over_the_reference_and_values_at_the_close():
+    m = _priced(b_h=[2.3, 2.0], b_d=[3.4, 3.4], b_a=[3.2, 3.6],
+                p_h=[2.0, 2.0], p_d=[3.5, 3.5], p_a=[4.0, 4.0],
+                ph=[2.1, 2.0], pd_=[3.5, 3.5], pa=[3.8, 4.0])
+    pk = rt.price_rule(m, rt.X12("b"), rt.X12("p"), rt.X12_CLOSE, rt.wins_1x2(m))
+    assert list(pk["home"]) == ["H0"]                       # row 1: no outcome 3% above Pinnacle's early fair price
+    fair = rt._devig(np.array([[2.1, 3.5, 3.8]]))[0, 0]
+    assert pk.loc[0, "value_close"] == pytest.approx(fair * 2.3 - 1)
+    assert pk.loc[0, "profit"] == pytest.approx(1.3)       # home won 1-0
+
+
+def test_under_rule_and_goal_wins():
+    m = _priced(oc_b=[1.9, 1.9], uc_b=[1.95, 1.95], oc_p=[1.95, 1.95], uc_p=[1.95, 1.95])
+    m["hg"], m["ag"] = [1, 2], [1, 1]
+    pk = rt.fixed_rule(m, np.array([1, 1]), ["oc_b", "uc_b"], ["oc_p", "uc_p"], rt.wins_goals(m))
+    assert list(pk["profit"]) == pytest.approx([0.95, -1.0])
+
+
+def test_dead_rubber_flags_a_safe_team_out_of_the_race():
+    # 8 teams, 14 matches each: after 10 rounds T7 can neither drop to the bottom 3 nor reach 6th
+    teams = [f"T{i}" for i in range(8)]
+    rows, day = [], pd.Timestamp("2024-08-01")
+    import itertools
+    pairs = list(itertools.permutations(teams, 2))[:56]
+    for r, (h, a) in enumerate(pairs):
+        rows.append(((day + pd.Timedelta(days=7 * (r // 4))).strftime("%Y-%m-%d"), "E0", "2024-25", h, a,
+                     *((3, 0) if h in ("T0", "T1", "T2", "T3", "T4") and a not in ("T0", "T1", "T2", "T3", "T4") else (0, 0))))
+    m = frame(rows)
+    dead_h, dead_a = rt.dead_flags(m)
+    assert not dead_h[:20].any() and not dead_a[:20].any()   # early season: never
+    assert dead_h.dtype == bool and len(dead_h) == len(m)
+
+
+def test_weekday_rules():
+    m = frame([("2024-08-06", "E0", "2024-25", "A", "B", 1, 0),    # Tuesday
+               ("2024-08-10", "E0", "2024-25", "C", "D", 1, 0),    # Saturday
+               ("2024-08-09", "E0", "2024-25", "E", "F", 1, 0)])   # Friday
+    f = rt.features(m)
+    assert list(rt.RULES["home_midweek"](m, f)) == [0, -1, -1]
+    assert list(rt.RULES["home_weekend"](m, f)) == [-1, 0, -1]

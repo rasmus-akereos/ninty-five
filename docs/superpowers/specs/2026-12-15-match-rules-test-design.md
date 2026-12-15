@@ -87,6 +87,7 @@ judged by the same verdict.
 | `board_early` | Bet365's early 1X2 price when it beats Pinnacle's early fair price by 3% (the board's own rule, min edge 0.03); the outcome with the largest edge |
 | `board_early_goals` | The same, on over/under 2.5 |
 | `best_early` | The best early price across bookmakers (MaxH/D/A) when it beats Pinnacle's early fair price by 3% |
+| `consensus_early` | Bet365's early price when it beats the de-margined average of all bookmakers' early prices (AvgH/D/A) by 3%: the user's idea, "if multiple bookies agree, take the bet at Danske Spil" |
 | `board_close` | Bet365's closing price when it beats Pinnacle's closing fair price by 3%. Its value against the close is positive by construction, so only its profit says anything; compared with `board_early` it answers "early or late" |
 | `under_25` | Under 2.5 goals, at Bet365's closing price |
 | `under_25_low` | As `under_25`, in leagues whose previous season averaged under 2.5 goals |

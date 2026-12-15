@@ -25,6 +25,20 @@ _CHAIN_OF = {lg: ch for ch, lgs in CHAINS.items() for lg in lgs}
 COLUMNS = ["league", "chain", "tier", "season", "date", "home", "away", "hg", "ag",
            "ph", "pd_", "pa", "sh", "sd", "sa", "soft_src"]
 
+# More prices, for the match-rules test: early (a day or two before
+# kick-off) 1X2 at Bet365, Pinnacle, the best of ~40 books and their
+# average; over/under 2.5 early and closing; Asian handicap at the closing line.
+EXTRA = {
+    "b_h": "B365H", "b_d": "B365D", "b_a": "B365A",
+    "p_h": "PSH", "p_d": "PSD", "p_a": "PSA",
+    "mx_h": "MaxH", "mx_d": "MaxD", "mx_a": "MaxA",
+    "av_h": "AvgH", "av_d": "AvgD", "av_a": "AvgA",
+    "o_b": "B365>2.5", "u_b": "B365<2.5", "o_p": "P>2.5", "u_p": "P<2.5",
+    "oc_b": "B365C>2.5", "uc_b": "B365C<2.5", "oc_p": "PC>2.5", "uc_p": "PC<2.5",
+    "ahc": "AHCh", "ahc_b_h": "B365CAHH", "ahc_b_a": "B365CAHA", "ahc_p_h": "PCAHH", "ahc_p_a": "PCAHA",
+}
+COLUMNS = COLUMNS + list(EXTRA) + ["time"]
+
 _MAIN = re.compile(r"^([A-Z]+\d)_(\d{2})(\d{2})\.csv$")
 _SINGLE = re.compile(r"^([A-Z]{3})\.csv$")
 
@@ -83,6 +97,9 @@ def _read(path: Path) -> pd.DataFrame | None:
     soft = np.where(has_b.to_numpy()[:, None], b365.to_numpy(), avg.to_numpy())
     out["sh"], out["sd"], out["sa"] = soft[:, 0], soft[:, 1], soft[:, 2]
     out["soft_src"] = np.where(has_b, "B365", np.where(has_a, "Avg", None))
+    for name, col in EXTRA.items():
+        out[name] = _num(df, col)
+    out["time"] = df["Time"].astype(str).str.strip() if "Time" in df.columns else None
     out = out.dropna(subset=["home", "away", "hg", "ag", "date"])
     out["hg"] = out["hg"].astype(int)
     out["ag"] = out["ag"].astype(int)
