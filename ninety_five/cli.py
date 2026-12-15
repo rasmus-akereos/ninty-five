@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -156,6 +157,9 @@ def main() -> None:
     v.add_argument("--start", default="2024-08-01")
     v.add_argument("--uefa", action="store_true", help="validate the Europa/Conference League model instead")
     sub.add_parser("uefa-names", help="list how the UEFA model matched every European club")
+    t = sub.add_parser("rating-test", help="walk-forward test of the rating models against Pinnacle's closing prices")
+    t.add_argument("--data", type=Path, default=Path("data"))
+    t.add_argument("--out", type=Path, default=Path("data/reports"))
     sub.add_parser("watch", help="read Danske Spil's Tips pages by itself and hand them to the running app (docs/watcher.md)")
     args = p.parse_args()
 
@@ -178,6 +182,14 @@ def main() -> None:
         run_validation(args.country or ["ENG", "GER", "ESP", "ITA", "FRA", "DEN"], args.start)
     elif args.cmd == "uefa-names":
         print_uefa_names()
+    elif args.cmd == "rating-test":
+        from . import rating_test
+
+        path = rating_test.run(args.data, args.out)
+        print(f"Report: {path}")
+        for line in path.read_text().splitlines():
+            if "| pass |" in line:
+                print(line)
     elif args.cmd == "watch":
         if not _playwright_installed():
             print("The watcher needs Playwright. Install the watcher's extra: pip install -e '.[watch]'", file=sys.stderr)
