@@ -148,3 +148,135 @@ def ordered_logit_probs(x: np.ndarray, params) -> np.ndarray:
     p = np.column_stack([1 - p_not_home, p_not_home - p_away, p_away])
     p = np.clip(p, 1e-9, None)
     return p / p.sum(axis=1, keepdims=True)
+
+
+def _by_date(m: pd.DataFrame):
+    """Yield (row indexes) per date, in order."""
+    date = m["date"].to_numpy()
+    start = 0
+    for i in range(1, len(m) + 1):
+        if i == len(m) or date[i] != date[start]:
+            yield range(start, i)
+            start = i
+
+
+OPP_WINDOW = 10  # matches behind an opponent's points per game in the form weight
+
+
+def form_scores(m: pd.DataFrame, n: int = 5) -> tuple[np.ndarray, np.ndarray]:
+    """Home and away form before each match (note §6): the mean, over the
+    team's last `n` matches in the league, of points × the opponent's points
+    per game then (its last OPP_WINDOW league matches) ÷ the league's mean.
+    NaN for a team with fewer than `n` earlier league matches."""
+    from collections import deque
+    league = m["league"].to_numpy()
+    home, away = m["home"].to_numpy(), m["away"].to_numpy()
+    hg, ag = m["hg"].to_numpy(), m["ag"].to_numpy()
+    form: dict = {}   # (league, team) -> deque of weighted points
+    pts: dict = {}    # (league, team) -> deque of points, for ppg
+    tot: dict = {}    # league -> [points, team-games]
+    out_h, out_a = np.full(len(m), np.nan), np.full(len(m), np.nan)
+
+    def score(key):
+        d = form.get(key)
+        return sum(d) / n if d is not None and len(d) == n else np.nan
+
+    def weight(lg, opp):
+        d = pts.get((lg, opp))
+        t = tot.get(lg)
+        if not d or not t or t[0] == 0:
+            return 1.0
+        return (sum(d) / len(d)) / (t[0] / t[1])
+
+    for rows in _by_date(m):
+        updates = []
+        for i in rows:
+            hk, ak = (league[i], home[i]), (league[i], away[i])
+            out_h[i], out_a[i] = score(hk), score(ak)
+            ph = 3 if hg[i] > ag[i] else 1 if hg[i] == ag[i] else 0
+            pa = 3 if ag[i] > hg[i] else 1 if hg[i] == ag[i] else 0
+            updates.append((hk, ph, weight(league[i], away[i])))
+            updates.append((ak, pa, weight(league[i], home[i])))
+        for key, p, w in updates:
+            form.setdefault(key, deque(maxlen=n)).append(p * w)
+            pts.setdefault(key, deque(maxlen=OPP_WINDOW)).append(p)
+            t = tot.setdefault(key[0], [0, 0])
+            t[0] += p
+            t[1] += 1
+    return out_h, out_a
+
+
+def form_diffs(m: pd.DataFrame, n: int = 5) -> np.ndarray:
+    h, a = form_scores(m, n)
+    return h - a
+
+
+def fit_buckets(x: np.ndarray, outcome: np.ndarray, n: int = 6) -> tuple[np.ndarray, np.ndarray]:
+    """Equal-count buckets of x; per bucket the H/D/A frequencies (+1 each)."""
+    keep = ~np.isnan(x)
+    x, outcome = x[keep], outcome[keep]
+    edges = np.quantile(x, np.linspace(0, 1, n + 1)[1:-1])
+    idx = np.searchsorted(edges, x, side="right")
+    counts = np.ones((n, 3))
+    np.add.at(counts, (idx, outcome), 1)
+    return edges, counts / counts.sum(axis=1, keepdims=True)
+
+
+def bucket_probs(x: np.ndarray, fitted) -> np.ndarray:
+    edges, probs = fitted
+    x = np.asarray(x, dtype=float)
+    out = probs[np.searchsorted(edges, np.nan_to_num(x), side="right")].copy()
+    out[np.isnan(x)] = np.nan
+    return out
+
+
+def recent_goals(m: pd.DataFrame, n: int = 6):
+    """Home scored, home conceded, away scored, away conceded per match over
+    each team's last `n` league matches before the match (NaN if fewer)."""
+    from collections import deque
+    league = m["league"].to_numpy()
+    home, away = m["home"].to_numpy(), m["away"].to_numpy()
+    hg, ag = m["hg"].to_numpy(), m["ag"].to_numpy()
+    hist: dict = {}
+    out = np.full((4, len(m)), np.nan)
+
+    def avg(key):
+        d = hist.get(key)
+        if d is None or len(d) < n:
+            return np.nan, np.nan
+        return sum(s for s, _ in d) / n, sum(c for _, c in d) / n
+
+    for rows in _by_date(m):
+        updates = []
+        for i in rows:
+            hk, ak = (league[i], home[i]), (league[i], away[i])
+            out[0, i], out[1, i] = avg(hk)
+            out[2, i], out[3, i] = avg(ak)
+            updates += [(hk, hg[i], ag[i]), (ak, ag[i], hg[i])]
+        for key, s, c in updates:
+            hist.setdefault(key, deque(maxlen=n)).append((int(s), int(c)))
+    return out[0], out[1], out[2], out[3]
+
+
+def fit_recent_goals(m_cal: pd.DataFrame) -> tuple[float, float]:
+    """League goals per team per match, and the home factor sqrt(hg / ag)."""
+    mh, ma = float(m_cal["hg"].mean()), float(m_cal["ag"].mean())
+    return (mh + ma) / 2, math.sqrt(mh / ma)
+
+
+_GOALS = np.arange(11)
+
+
+def recent_goals_probs(att_h, con_h, att_a, con_a, fitted) -> np.ndarray:
+    avg, hf = fitted
+    lh = np.asarray(att_h, dtype=float) * np.asarray(con_a, dtype=float) / avg * hf
+    la = np.asarray(att_a, dtype=float) * np.asarray(con_h, dtype=float) / avg / hf
+    ph = poisson.pmf(_GOALS[None, :], np.clip(lh, 1e-6, None)[:, None])
+    pa = poisson.pmf(_GOALS[None, :], np.clip(la, 1e-6, None)[:, None])
+    grid = ph[:, :, None] * pa[:, None, :]
+    lower = np.tril(np.ones((11, 11)), -1).astype(bool)
+    out = np.column_stack([grid[:, lower].sum(axis=1), np.trace(grid, axis1=1, axis2=2),
+                           grid[:, lower.T].sum(axis=1)])
+    out = out / out.sum(axis=1, keepdims=True)
+    out[np.isnan(lh) | np.isnan(la)] = np.nan
+    return out

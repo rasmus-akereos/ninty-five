@@ -3,6 +3,7 @@ import math
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.stats import poisson
 
 from ninety_five import rating_models as rm
 
@@ -83,3 +84,69 @@ def test_ordered_logit_recovers_direction_and_sums_to_one():
 def test_outcome_of():
     m = pd.DataFrame({"hg": [2, 1, 0], "ag": [0, 1, 3]})
     assert list(rm.outcome_of(m)) == [0, 1, 2]
+
+
+def _form_scenario(last_opponent):
+    rows = [(f"2024-08-0{i + 1}", "E0", "2024-25", "S", f"X{i}", 3, 0) for i in range(3)]
+    rows += [(f"2024-08-0{i + 1}", "E0", "2024-25", f"Y{i}", "W", 3, 0) for i in range(3)]
+    rows += [(f"2024-08-1{i}", "E0", "2024-25", "T", f"F{i}", 1, 1) for i in range(4)]
+    rows += [("2024-08-20", "E0", "2024-25", "T", last_opponent, 1, 0),
+             ("2024-08-27", "E0", "2024-25", "T", "Q", 0, 0)]
+    m = frame(rows)
+    home, _ = rm.form_scores(m, 5)
+    return home[len(m) - 1]
+
+
+def test_form_weights_strong_opponents_more():
+    assert _form_scenario("S") > _form_scenario("W") > 0
+
+
+def test_form_needs_five_matches():
+    m = frame([(f"2024-08-1{i}", "E0", "2024-25", "T", f"F{i}", 1, 1) for i in range(5)]
+              + [("2024-08-20", "E0", "2024-25", "T", "F0", 1, 1)])
+    home, away = rm.form_scores(m, 5)
+    assert np.isnan(home[:5]).all() and not np.isnan(home[5])
+    assert np.isnan(away[5])  # F0 has played only one match before
+    assert np.isnan(rm.form_diffs(m, 5)[5])
+
+
+def test_buckets_sum_to_one_and_follow_the_data():
+    rng = np.random.default_rng(2)
+    x = rng.normal(size=3000)
+    outcome = np.where(x + rng.normal(size=x.size) > 0.3, 0, np.where(x > -0.5, 1, 2))
+    fitted = rm.fit_buckets(x, outcome, 6)
+    p = rm.bucket_probs(np.array([-3.0, 0.0, 3.0, np.nan]), fitted)
+    assert np.allclose(p[:3].sum(axis=1), 1)
+    assert p[0, 0] < p[1, 0] < p[2, 0]
+    assert np.isnan(p[3]).all()
+
+
+def test_recent_goals_example():
+    p = rm.recent_goals_probs(np.array([2.0]), np.array([1.0]), np.array([1.0]), np.array([1.6]), (1.4, 1.0))
+    lh, la = 2.0 * 1.6 / 1.4, 1.0 * 1.0 / 1.4
+    grid = np.outer(poisson.pmf(range(11), lh), poisson.pmf(range(11), la))
+    grid /= grid.sum()
+    assert p[0, 0] == pytest.approx(np.tril(grid, -1).sum())
+    assert lh == pytest.approx(2.29, abs=0.01)
+
+
+def test_poisson_probs_sum_to_one():
+    p = rm.recent_goals_probs(np.array([1.2, 3.0]), np.array([1.0, 0.5]), np.array([0.8, 1.1]),
+                              np.array([1.5, 2.0]), (1.35, 1.1))
+    assert np.allclose(p.sum(axis=1), 1)
+
+
+def test_recent_goals_window_and_same_day():
+    rows = [(f"2024-08-1{i}", "E0", "2024-25", "A", f"F{i}", 2, 1) for i in range(6)]
+    rows += [("2024-08-20", "E0", "2024-25", "A", "B", 0, 0), ("2024-08-20", "E0", "2024-25", "C", "A", 0, 9)]
+    m = frame(rows)
+    att_h, con_h, _, _ = rm.recent_goals(m, 6)
+    assert np.isnan(att_h[5]) and att_h[6] == 2.0 and con_h[6] == 1.0
+    _, _, att_a, _ = rm.recent_goals(m, 6)
+    assert att_a[7] == 2.0  # A's same-day 9 goals are not seen
+
+
+def test_fit_recent_goals():
+    m = pd.DataFrame({"hg": [2, 1], "ag": [0, 1]})
+    avg, hf = rm.fit_recent_goals(m)
+    assert avg == pytest.approx(1.0) and hf == pytest.approx(math.sqrt(1.5 / 0.5))
