@@ -8,7 +8,7 @@ from ninety_five.value import Settings, evaluate
 NOW = pd.Timestamp("2026-11-07T08:00:00+00:00")
 
 
-def _event(home="Ipswich Town", away="AFC Bournemouth", t="2026-11-08T14:00:00Z", books=None):
+def _event(home="Ipswich Town", away="AFC Bournemouth", t="2026-11-07T19:00:00Z", books=None):
     return {"home_team": home, "away_team": away, "commence_time": t, "bookmakers": books if books is not None else [
         {"key": "pinnacle", "markets": [
             {"key": "h2h", "outcomes": [{"name": away, "price": 1.92}, {"name": home, "price": 4.09},
@@ -24,7 +24,7 @@ def _event(home="Ipswich Town", away="AFC Bournemouth", t="2026-11-08T14:00:00Z"
 
 
 def _row(key="fd:1", home="Ipswich Town FC", away="AFC Bournemouth", comp="England",
-         kickoff="2026-11-08T14:00:00+00:00"):
+         kickoff="2026-11-07T19:00:00+00:00"):
     return {"key": key, "home": home, "away": away, "competition": comp, "kickoff": kickoff}
 
 
@@ -51,14 +51,14 @@ def test_allowance_spreads_credits_over_the_rest_of_the_month():
 
 
 def test_due_sports_soonest_first_within_horizon_and_gap():
-    rows = [_row(comp="Germany 2", kickoff="2026-11-08T12:00:00+00:00"),
+    rows = [_row(comp="Germany 2", kickoff="2026-11-08T12:00:00+00:00"),  # +28 h
             _row(comp="England", kickoff="2026-11-07T15:00:00+00:00"),
             _row(comp="Conference League", kickoff="2026-11-07T15:00:00+00:00"),  # not covered
             _row(comp="Spain", kickoff="2026-11-10T20:00:00+00:00"),           # beyond 48 h
             _row(comp="Italy", kickoff="2026-11-07T18:00:00+00:00")]           # fetched 2 h ago
     due = sharp_odds.due_sports(rows, NOW, {"soccer_italy_serie_a": "2026-11-07T06:00:00+00:00",
                                             "soccer_epl": "2026-11-07T03:00:00+00:00"})
-    assert due == ["soccer_epl", "soccer_germany_bundesliga2"]
+    assert due == ["soccer_epl"]  # Germany 2 at +28 h is beyond 24 h
 
 
 def test_events_match_board_rows_by_names_and_kickoff():
@@ -145,7 +145,7 @@ def test_big_edge_against_a_sharp_price_is_flagged():
 
 def test_uefa_nations_league_internationals_are_fetched_friendlies_are_not():
     from ninety_five import sharp_odds
-    now = pd.Timestamp("2026-11-12T08:00:00Z")
+    now = pd.Timestamp("2026-11-13T08:00:00Z")
     soon = "2026-11-13T19:45:00+00:00"
     rows = [{"competition": "International", "detail": "UEFA Nations League", "kickoff": soon, "home": "Denmark", "away": "Spain"},
             {"competition": "International", "detail": "International Friendly", "kickoff": soon, "home": "Norway", "away": "Japan"}]
@@ -156,7 +156,7 @@ def test_uefa_nations_league_internationals_are_fetched_friendlies_are_not():
 
 def test_championship_is_fetched():
     from ninety_five import sharp_odds
-    now = pd.Timestamp("2026-11-20T08:00:00Z")
+    now = pd.Timestamp("2026-11-21T08:00:00Z")
     rows = [{"competition": "England 2", "kickoff": "2026-11-21T12:30:00+00:00", "home": "Norwich", "away": "Cardiff"}]
     assert sharp_odds.due_sports(rows, now, {}) == ["soccer_efl_champ"]
 
@@ -182,3 +182,67 @@ def test_a_too_wide_market_falls_to_the_next_book():
     p = sharp_odds.sharp_prices(_event(home, away, books=[wide, tight]))
     assert p["Over 2.5"] == {"odds": 1.9, "book": "matchbook"} and p["Under 2.5"]["odds"] == 1.98
     assert sharp_odds.sharp_prices(_event(home, away, books=[wide])) == {}
+
+
+def test_morning_refresh_leaves_the_confirm_share(tmp_path, monkeypatch):
+    h = HistoryStore(tmp_path / "h.sqlite")
+    h.log_odds_api("2026-11-07T07:00:00+00:00", "soccer_fa_cup", 0, 202)   # (202-10)/24 days = 8 a day
+    calls = []
+    monkeypatch.setattr(sharp_odds, "api_key", lambda: "k")
+    monkeypatch.setattr(sharp_odds, "_get", _fake_get(calls))
+    rows = [_row(), _row(key="fd:9", comp="Spain", kickoff="2026-11-07T19:00:00+00:00")]
+    sharp_odds.update(h, rows, NOW)
+    assert len(calls) == 1          # 8 - 6 held back = 2: one league only
+
+
+def _board(h, key="fd:1", home="Ipswich Town FC", away="AFC Bournemouth"):
+    """A board match as save_board stores it, returned as history.match gives it."""
+    h.save_board([{"key": key, "dataset": "EUROPE", "match_id": 1, "kickoff": "2026-11-07T19:00:00+00:00",
+                   "competition": "England", "detail": "", "stage": "", "home": home, "away": away,
+                   "neutral": False, "rated": True, "xg": [1.2, 1.0], "data_matches": [100, 100],
+                   "leagues": ["", ""], "model_as_of": "2026-11-01",
+                   "probabilities": {"1": 0.4, "X": 0.3, "2": 0.3}, "form": {"home": [], "away": []}}], "t")
+    return h.match(key)
+
+
+def test_confirm_fetches_the_league_once_then_reuses_it(tmp_path, monkeypatch):
+    h = HistoryStore(tmp_path / "h.sqlite")
+    calls = []
+    monkeypatch.setattr(sharp_odds, "api_key", lambda: "k")
+    monkeypatch.setattr(sharp_odds, "_get", _fake_get(calls))
+    m = _board(h)
+    assert sharp_odds.confirm(h, m, NOW) == "fetched"
+    assert h.sharp_for("fd:1")["fetched_at"] == NOW.isoformat(timespec="seconds")
+    assert sharp_odds.confirm(h, m, NOW + pd.Timedelta(minutes=59)) == "fresh"
+    assert len(calls) == 1
+    assert sharp_odds.confirm(h, m, NOW + pd.Timedelta(minutes=61)) == "fetched"
+    assert len(calls) == 2
+
+
+def test_confirm_respects_the_full_allowance(tmp_path, monkeypatch):
+    h = HistoryStore(tmp_path / "h.sqlite")
+    h.log_odds_api("2026-11-07T07:00:00+00:00", "soccer_fa_cup", 2, 202)      # (204-10)/24 = 8; 2 spent
+    h.log_odds_api("2026-11-07T07:01:00+00:00", "soccer_efl_champ", 6, 196)   # 8 spent: nothing left
+    calls = []
+    monkeypatch.setattr(sharp_odds, "api_key", lambda: "k")
+    monkeypatch.setattr(sharp_odds, "_get", _fake_get(calls))
+    assert sharp_odds.confirm(h, _board(h), NOW) == "no_credits" and calls == []
+
+
+def test_confirm_failed_when_the_match_is_not_in_the_reply(tmp_path, monkeypatch):
+    h = HistoryStore(tmp_path / "h.sqlite")
+    monkeypatch.setattr(sharp_odds, "api_key", lambda: "k")
+    monkeypatch.setattr(sharp_odds, "_get", _fake_get([]))
+    m = _board(h, key="fd:2", home="Arsenal FC", away="Chelsea FC")
+    h.save_sharp("fd:2", "2026-11-07T06:00:00+00:00", {"1": {"odds": 2.0, "book": "pinnacle"}})
+    assert sharp_odds.confirm(h, m, NOW) == "failed"
+
+
+def test_confirm_never_raises(tmp_path, monkeypatch):
+    h = HistoryStore(tmp_path / "h.sqlite")
+    monkeypatch.setattr(sharp_odds, "api_key", lambda: "k")
+    monkeypatch.setattr(sharp_odds, "_get", lambda *a: 1 / 0)
+    m = _board(h)
+    assert sharp_odds.confirm(h, m, NOW) == "failed"
+    monkeypatch.setattr(sharp_odds, "api_key", lambda: None)
+    assert sharp_odds.confirm(h, m, NOW) == "failed"

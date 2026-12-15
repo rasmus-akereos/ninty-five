@@ -18,8 +18,12 @@ for both costs 2. Prices are only fetched:
 * at most once per MIN_GAP per league,
 * within a daily allowance: the credits left at the start of the day (minus
   a RESERVE), spread evenly over the days left in the month.
-The soonest matches' leagues go first. Nothing runs in a loop: fetching is
-part of the daily refresh and the refresh button.
+The soonest matches' leagues go first. This morning fetch is part of the
+daily refresh and the refresh button, and leaves CONFIRM_SHARE credits of the
+allowance unspent: the Oddset watcher spends them (confirm) on a fresh price
+for a league shortly before kick-off, when a Danske Spil price looks like
+value, because only a price close to kick-off is a fair test
+(docs/superpowers/specs/2026-12-15-oddset-fresh-pinnacle-design.md).
 
 Key: ODDS_API_KEY in the project's .env (or the environment).
 """
@@ -85,10 +89,12 @@ MARKETS = "h2h,totals"
 COST = len(MARKETS.split(","))   # credits per league per fetch
 BOOKS = ("pinnacle", "betfair_ex_eu", "matchbook")  # first one quoting a market wins
 BOOK_NAMES = {"pinnacle": "Pinnacle", "betfair_ex_eu": "Betfair Exchange", "matchbook": "Matchbook"}
-HORIZON = pd.Timedelta(hours=48)
+HORIZON = pd.Timedelta(hours=24)
 MIN_GAP = pd.Timedelta(hours=4)
 KICKOFF_SLACK = pd.Timedelta(hours=3)  # the two sources' kick-off times may differ a little
 RESERVE = 10
+CONFIRM_SHARE = 6                         # credits a day the morning fetch leaves for confirm
+CONFIRM_FRESH = pd.Timedelta(minutes=60)  # a stored price this young needs no fetch
 FREE_CREDITS = 500
 
 
@@ -206,9 +212,28 @@ def match_events(events: list, rows: list[dict], sport: str) -> list[tuple[dict,
     return pairs
 
 
+def fetch_league(history, sport: str, rows: list[dict], now: pd.Timestamp, key: str) -> int:
+    """One request for a league's sharp prices: logs the credits, stores the
+    prices of each board match it ties to, returns the cost. Raises when the
+    request fails."""
+    events, headers = _get(f"sports/{sport}/odds", {
+        "apiKey": key, "regions": "eu", "markets": MARKETS, "oddsFormat": "decimal",
+        "bookmakers": ",".join(BOOKS)})
+    cost = int(headers.get("last") or COST)
+    remaining = int(headers["remaining"]) if headers.get("remaining") is not None else None
+    stamp = now.isoformat(timespec="seconds")
+    history.log_odds_api(stamp, sport, cost, remaining)
+    for row, event in match_events(events if isinstance(events, list) else [], rows, sport):
+        prices = sharp_prices(event)
+        if prices:
+            history.save_sharp(row["key"], stamp, prices)
+    return cost
+
+
 def update(history, rows: list[dict], now: pd.Timestamp | None = None) -> list[str]:
-    """Fetch sharp prices for the leagues that are due and within budget, and
-    store them per board match. Returns warnings; never raises."""
+    """Fetch sharp prices for the leagues that are due and within budget (the
+    allowance less CONFIRM_SHARE), and store them per board match. Returns
+    warnings; never raises."""
     now = now or pd.Timestamp.now(tz="UTC")
     key = api_key()
     if not key:
@@ -217,7 +242,7 @@ def update(history, rows: list[dict], now: pd.Timestamp | None = None) -> list[s
     try:
         state = history.odds_api_state(now)
         due = due_sports(rows, now, state["last_fetch"])
-        budget = allowance(state["remaining"], state["spent_today"], now)
+        budget = allowance(state["remaining"], state["spent_today"], now) - CONFIRM_SHARE
         spent = state["spent_today"]
         skipped = 0
         for sport in due:
@@ -225,23 +250,35 @@ def update(history, rows: list[dict], now: pd.Timestamp | None = None) -> list[s
                 skipped += 1
                 continue
             try:
-                events, headers = _get(f"sports/{sport}/odds", {
-                    "apiKey": key, "regions": "eu", "markets": MARKETS, "oddsFormat": "decimal",
-                    "bookmakers": ",".join(BOOKS)})
+                spent += fetch_league(history, sport, rows, now, key)
             except Exception as exc:
                 warnings.append(f"Sharp odds unavailable for {sport}: {type(exc).__name__}")
-                continue
-            cost = int(headers.get("last") or COST)
-            remaining = int(headers["remaining"]) if headers.get("remaining") is not None else None
-            spent += cost
-            stamp = now.isoformat(timespec="seconds")
-            history.log_odds_api(stamp, sport, cost, remaining)
-            for row, event in match_events(events if isinstance(events, list) else [], rows, sport):
-                prices = sharp_prices(event)
-                if prices:
-                    history.save_sharp(row["key"], stamp, prices)
         if skipped:
             warnings.append(f"Sharp odds: {skipped} league(s) skipped today to stay within the free credits")
     except Exception as exc:  # sharp prices are a bonus: never fail the refresh
         warnings.append(f"Sharp odds unavailable: {exc}")
     return warnings
+
+
+def confirm(history, match: dict, now: pd.Timestamp) -> str:
+    """Make sure a match has a sharp price under CONFIRM_FRESH old, fetching
+    its league within the day's full allowance if not. "fresh" (no call
+    needed), "fetched", "no_credits" or "failed" (no key, a league The Odds
+    API doesn't cover, a failed request, or the match not in the reply).
+    Never raises."""
+    try:
+        def young() -> bool:
+            sharp = history.sharp_for(match["key"])
+            return bool(sharp) and now - pd.Timestamp(sharp["fetched_at"]) < CONFIRM_FRESH
+        if young():
+            return "fresh"
+        key, sport = api_key(), sport_of(match)
+        if not key or sport is None:
+            return "failed"
+        state = history.odds_api_state(now)
+        if state["spent_today"] + COST > allowance(state["remaining"], state["spent_today"], now):
+            return "no_credits"
+        fetch_league(history, sport, history.board(days=2, now=now), now, key)
+        return "fetched" if young() else "failed"
+    except Exception:
+        return "failed"
