@@ -221,12 +221,12 @@ def _lower_bound(values: np.ndarray, seed: int) -> float:
 
 
 def _basis(src: pd.Series) -> str:
-    kinds = set(src.dropna())
-    if kinds == {"B365"}:
-        return "Bet365"
-    if kinds == {"Avg"}:
-        return "market average"
-    return "mixed" if kinds else ""
+    """The soft price most picks were taken at, with its share when not all."""
+    shares = src.dropna().value_counts(normalize=True)
+    if shares.empty:
+        return ""
+    name = {"B365": "Bet365", "Avg": "market average"}.get(shares.index[0], str(shares.index[0]))
+    return name if shares.iloc[0] == 1 else f"{name} ({shares.iloc[0]:.0%})"
 
 
 def verdict(pk: pd.DataFrame, pk_cut: pd.DataFrame, seed: int = 0) -> dict:

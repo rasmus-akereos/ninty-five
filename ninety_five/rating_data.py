@@ -104,12 +104,14 @@ def load_matches(data_dir: Path) -> pd.DataFrame:
 
 def test_seasons(m: pd.DataFrame) -> dict[str, list[str]]:
     """League -> seasons with Pinnacle closing prices that follow at least
-    one earlier season of that league in the files."""
+    one earlier season of that league in the files; two for single-file
+    leagues, whose ratings start cold with nothing above them (spec: 2014 on)."""
     out: dict[str, list[str]] = {}
     for league, g in m.groupby("league", sort=True):
         seasons = sorted(g["season"].unique())
         priced = set(g.loc[g["ph"].notna(), "season"])
-        tests = [s for s in seasons[1:] if s in priced]
+        earlier = 2 if _SINGLE.match(f"{league}.csv") else 1
+        tests = [s for s in seasons[earlier:] if s in priced]
         if tests:
             out[league] = tests
     return out

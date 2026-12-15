@@ -57,3 +57,17 @@ def test_real_files_load():
     assert len(m) > 40_000
     e0 = m[(m.league == "E0") & (m.season == "2024-25")]
     assert len(e0) == 380 and e0.ph.notna().all()
+
+
+def test_single_file_leagues_start_testing_after_two_seasons(tmp_path):
+    head = "Country,League,Season,Date,Time,Home,Away,HG,AG,Res,PSCH,PSCD,PSCA,AvgCH,AvgCD,AvgCA\n"
+    rows = "".join(f"Norway,Eliteserien,{y},01/05/{y},18:00,A,B,1,0,H,2,3,4,2,3,4\n" for y in (2012, 2013, 2014))
+    (tmp_path / "NOR.csv").write_text(head + rows, encoding="latin-1")
+    assert rd.test_seasons(rd.load_matches(tmp_path)) == {"NOR": ["2014"]}
+
+
+def test_season_order_for_both_single_file_formats(tmp_path):
+    head = "Country,League,Season,Date,Time,Home,Away,HG,AG,Res,PSCH,PSCD,PSCA,AvgCH,AvgCD,AvgCA\n"
+    rows = "".join(f"Denmark,Superliga,{y}/{y + 1},01/09/{y},18:00,A,B,1,0,H,2,3,4,2,3,4\n" for y in (2012, 2013, 2014))
+    (tmp_path / "DNK.csv").write_text(head + rows, encoding="latin-1")
+    assert rd.test_seasons(rd.load_matches(tmp_path)) == {"DNK": ["2014-15"]}

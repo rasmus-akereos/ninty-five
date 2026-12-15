@@ -191,3 +191,8 @@ def test_command_runs_the_test(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert seen == {"data": Path("d"), "out": tmp_path}
     assert "rating-test-x.md" in out and "| E2 | form | pass |" in out and "elo | fail" not in out
+
+
+def test_soft_basis_gives_the_majority_and_its_share():
+    mixed = pd.concat([_picks([0.05] * 95, [0.5] * 95, src="Avg"), _picks([0.05] * 5, [0.5] * 5)])
+    assert rt.verdict(mixed, mixed)["soft_basis"] == "market average (95%)"
