@@ -64,3 +64,45 @@ leagues. The report states how many passes chance alone would give.
 
 - Offline, deterministic, and no change to the app.
 - A command `ninety-five rules-test`, writing the report to `data/reports/`.
+
+## Part 2: timing and price strategies, and four more rules (2026-12-15)
+
+Asked for in conversation ("Try and do that"). These use more columns of
+the season files:
+- the earlier prices, collected a day or two before kick-off (Bet365
+  `B365H/D/A`, Pinnacle `PSH/D/A`, best of about 40 books `MaxH/D/A`);
+- over/under 2.5 goals, early and closing (`B365>2.5`, `P>2.5`,
+  `B365C>2.5`, `PC>2.5`);
+- Asian handicap at the closing line (`AHCh`, `B365CAHH/A`, `PCAHH/A`).
+
+The single-file leagues have none of these. They take part only in the
+rules that use closing 1X2 prices.
+
+Every pick is still valued against Pinnacle's closing fair price for its
+own market (1X2, the over/under pair, or the handicap pair). It is still
+judged by the same verdict.
+
+| Name | Pick |
+|---|---|
+| `board_early` | Bet365's early 1X2 price when it beats Pinnacle's early fair price by 3% (the board's own rule, min edge 0.03); the outcome with the largest edge |
+| `board_early_goals` | The same, on over/under 2.5 |
+| `best_early` | The best early price across bookmakers (MaxH/D/A) when it beats Pinnacle's early fair price by 3% |
+| `board_close` | Bet365's closing price when it beats Pinnacle's closing fair price by 3%. Its value against the close is positive by construction, so only its profit says anything; compared with `board_early` it answers "early or late" |
+| `under_25` | Under 2.5 goals, at Bet365's closing price |
+| `under_25_low` | As `under_25`, in leagues whose previous season averaged under 2.5 goals |
+| `ah_fav` / `ah_dog` | The favourite or the underdog on the closing Asian handicap line, when the line is 1 goal or more |
+| `dead_rubber` | The opponent of a team with nothing to play for: 6 or fewer matches left, safe from the bottom 3, and out of reach of 6th place (a proxy; leagues' real places differ) |
+| `home_midweek` / `home_weekend` | The home team, in Tuesday–Thursday matches and in weekend matches |
+
+`best_early` uses the best price among about 40 bookmakers, several of
+which Danish players can't use. It is an upper bound on what comparing
+prices could give.
+
+A diagnostic, not a rule: when Pinnacle's fair price moved by 3 points or
+more between early and close, the report shows how much of the move
+Bet365's price followed. It also shows what Bet365's early price on the
+side that firmed would have been worth against the close. That figure
+assumes the move was known, so it is an upper bound on following moves.
+
+Asian handicap quarter lines settle half on each neighbouring line. A
+push returns the stake.
