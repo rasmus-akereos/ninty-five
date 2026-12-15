@@ -235,7 +235,7 @@ def take_match(history, match_key: str, slot: str, text: str, title: str, now: p
     if ok:
         match = {**match, "neutral": bool(match.get("neutral"))}
         selections = price(match, parsed["odds"])
-        if slot in CONFIRM_SLOTS and _picks(selections):
+        if slot in CONFIRM_SLOTS and _could_alert(history, match_key, selections):
             got = refresh(match, now) if refresh else "failed"
             if got == "fetched":
                 selections = price(match, parsed["odds"])
@@ -309,11 +309,22 @@ VALUE_BASES = ("sharp", "implied")   # judged against Pinnacle; the model's own 
 MIN_EDGE = 0.03                      # value.Settings.min_edge: the board's bet rule
 RAISE_STEP = 0.03                    # a market alerts again only when its value grew this much
 CONFIRM_SLOTS = ("3h", "1h")         # the reads that may alert, on a fresh Pinnacle price
+CONFIRM_MARGIN = 0.02                # how far a fresh Pinnacle price may lift an alerted market's value
 
 
 def _picks(selections: list[dict] | None) -> list[dict]:
     """The selections worth a Value alert: recommended, judged against Pinnacle."""
     return [s for s in selections or [] if s.get("recommended") and s.get("basis") in VALUE_BASES]
+
+
+def _could_alert(history, match_key: str, selections: list[dict] | None) -> bool:
+    """Is a fresh Pinnacle price worth its credits: a pick not alerted yet, or
+    one within CONFIRM_MARGIN of the RAISE_STEP that would alert it again."""
+    for s in _picks(selections):
+        last = history.last_value(match_key, s["market"])
+        if last is None or s["ev"] >= last["ev"] + RAISE_STEP - CONFIRM_MARGIN - 1e-9:
+            return True
+    return False
 
 
 def judge(history, match: dict, selections: list[dict] | None, now: pd.Timestamp) -> list[dict]:

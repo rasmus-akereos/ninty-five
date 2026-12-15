@@ -338,3 +338,16 @@ def test_no_candidate_no_fetch(h):
         oddset_watch.take_match(h, "fd:2", "1h", *_page(), now, lambda m, o: sels,
                                 lambda m, t: calls.append(1) or "fetched")
     assert calls == []
+
+
+def test_one_hour_read_does_not_refetch_for_a_market_that_already_alerted(h):
+    _tied(h, local("2026-12-20 14:30"))
+    oddset_watch.take_match(h, "fd:2", "3h", *_page(), local("2026-12-20 14:30"), lambda m, o: [_sel(ev=0.05)],
+                            lambda m, t: "fresh")
+    calls = []
+    refresh = lambda m, t: calls.append(1) or "fetched"
+    r = oddset_watch.take_match(h, "fd:2", "1h", *_page(), local("2026-12-20 16:30"), lambda m, o: [_sel(ev=0.05)], refresh)
+    assert calls == [] and r["alerts"] == [] and oddset_watch.view(h, local("2026-12-20 16:30"))["unconfirmed_today"] == 0
+    # Within CONFIRM_MARGIN of a re-alert, a fresh Pinnacle price may still lift it over RAISE_STEP: fetched.
+    oddset_watch.take_match(h, "fd:2", "1h", *_page(), local("2026-12-20 16:31"), lambda m, o: [_sel(ev=0.065)], refresh)
+    assert calls == [1]
